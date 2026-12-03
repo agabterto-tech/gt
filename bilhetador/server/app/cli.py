@@ -1,13 +1,17 @@
 """Utilitários de linha de comando.
 
     python -m app.cli hash-password            # gera hash para BILHETADOR_ADMIN_PASSWORD_HASH
+    python -m app.cli pfx-to-pem cert.pfx DIR  # converte certificado .pfx em PEM (senha em BILHETADOR_PFX_PASSWORD)
+    python -m app.cli new-secret               # gera BILHETADOR_SECRET_KEY
     python -m app.cli create-server PRINTSRV01 # cadastra servidor e mostra a chave do agente
     python -m app.cli ad-sync                  # sincroniza usuários/setores do AD (agendar diariamente)
     python -m app.cli seed-demo                # dados fictícios para homologação
 """
 import argparse
 import getpass
+import os
 import random
+import secrets
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -22,13 +26,39 @@ from app.services import ad
 from app.services.ingest import ingest_jobs
 
 
-def cmd_hash_password(_: argparse.Namespace) -> None:
-    pwd = getpass.getpass("Nova senha: ")
+def cmd_hash_password(args: argparse.Namespace) -> None:
+    if args.stdin:  # usado pelo instalador Windows (senha não aparece na linha de comando)
+        pwd = sys.stdin.readline().rstrip("\r\n")
+    else:
+        pwd = getpass.getpass("Nova senha: ")
+        if pwd != getpass.getpass("Confirme: "):
+            sys.exit("As senhas não conferem.")
     if len(pwd) < 12:
         sys.exit("Use ao menos 12 caracteres.")
-    if pwd != getpass.getpass("Confirme: "):
-        sys.exit("As senhas não conferem.")
     print(hash_password(pwd))
+
+
+def cmd_pfx_to_pem(args: argparse.Namespace) -> None:
+    """Converte o certificado .pfx da CA interna em cert/key PEM para o uvicorn."""
+    from pathlib import Path
+
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, pkcs12
+
+    password = os.environ.get("BILHETADOR_PFX_PASSWORD", "").encode() or None
+    key, cert, chain = pkcs12.load_key_and_certificates(Path(args.pfx).read_bytes(), password)
+    if key is None or cert is None:
+        sys.exit("O .pfx precisa conter o certificado e a chave privada.")
+    out = Path(args.outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    pem = cert.public_bytes(Encoding.PEM) + b"".join(c.public_bytes(Encoding.PEM) for c in chain or [])
+    (out / "bilhetador.crt").write_bytes(pem)
+    (out / "bilhetador.key").write_bytes(
+        key.private_bytes(Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption()))
+    print(f"Certificado: {cert.subject.rfc4514_string()} (válido até {cert.not_valid_after_utc:%d/%m/%Y})")
+
+
+def cmd_new_secret(_: argparse.Namespace) -> None:
+    print(secrets.token_hex(32))
 
 
 def cmd_create_server(args: argparse.Namespace) -> None:
@@ -112,7 +142,14 @@ def cmd_seed_demo(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bilhetador")
     sub = parser.add_subparsers(required=True)
-    sub.add_parser("hash-password").set_defaults(fn=cmd_hash_password)
+    p = sub.add_parser("hash-password")
+    p.add_argument("--stdin", action="store_true")
+    p.set_defaults(fn=cmd_hash_password)
+    p = sub.add_parser("pfx-to-pem")
+    p.add_argument("pfx")
+    p.add_argument("outdir")
+    p.set_defaults(fn=cmd_pfx_to_pem)
+    sub.add_parser("new-secret").set_defaults(fn=cmd_new_secret)
     p = sub.add_parser("create-server")
     p.add_argument("name")
     p.add_argument("--description")

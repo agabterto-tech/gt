@@ -26,12 +26,13 @@ _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
-    return f"scrypt${salt.hex()}${digest.hex()}"
+    # Separador ":" (sem "$") para não sofrer interpolação no .env do Docker Compose
+    return f"scrypt:{salt.hex()}:{digest.hex()}"
 
 
 def verify_password(password: str, encoded: str) -> bool:
     try:
-        scheme, salt_hex, digest_hex = encoded.split("$")
+        scheme, salt_hex, digest_hex = encoded.replace("$", ":").split(":")
     except ValueError:
         return False
     if scheme != "scrypt":
