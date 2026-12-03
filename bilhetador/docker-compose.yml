@@ -1,0 +1,41 @@
+# Bilhetador: PostgreSQL + API/dashboard + nginx (TLS).
+# Certificados em ./certs (bilhetador.crt / bilhetador.key), emitidos pela CA interna.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bilhetador
+      POSTGRES_USER: bilhetador
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bilhetador"]
+      interval: 10s
+      retries: 5
+
+  app:
+    build: ./server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      BILHETADOR_DATABASE_URL: postgresql+psycopg://bilhetador:${POSTGRES_PASSWORD}@db:5432/bilhetador
+    depends_on:
+      db:
+        condition: service_healthy
+
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - app
+
+volumes:
+  pgdata:

@@ -1,0 +1,96 @@
+"""Ingestão idempotente dos trabalhos enviados pelos agentes."""
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models import PrintJob, Printer, PrintServer, User
+from app.schemas import AgentJob
+from app.services.pricing import job_cost
+
+HIDDEN_DOCUMENT = "[oculto]"
+
+
+def normalize_username(raw: str) -> str:
+    """'DOMINIO\\joao.silva' ou 'joao.silva@dominio' -> 'joao.silva'."""
+    name = raw.strip()
+    if "\\" in name:
+        name = name.split("\\", 1)[1]
+    if "@" in name:
+        name = name.split("@", 1)[0]
+    return name.lower() or "desconhecido"
+
+
+def _get_or_create_user(db: Session, username: str, cache: dict[str, User]) -> User:
+    if username in cache:
+        return cache[username]
+    user = db.scalar(select(User).where(User.username == username))
+    if user is None:
+        user = User(username=username, source="auto")
+        db.add(user)
+        db.flush()
+    cache[username] = user
+    return user
+
+
+def _get_or_create_printer(db: Session, server: PrintServer, name: str, cache: dict[str, Printer]) -> Printer:
+    if name in cache:
+        return cache[name]
+    printer = db.scalar(select(Printer).where(Printer.server_id == server.id, Printer.name == name))
+    if printer is None:
+        printer = Printer(server_id=server.id, name=name)
+        db.add(printer)
+        db.flush()
+    cache[name] = printer
+    return printer
+
+
+def ingest_jobs(db: Session, server: PrintServer, jobs: list[AgentJob], settings: Settings) -> tuple[int, int]:
+    """Grava os trabalhos; retorna (aceitos, duplicados). Reenvios do agente são ignorados."""
+    record_ids = [j.record_id for j in jobs]
+    existing = set(
+        db.scalars(
+            select(PrintJob.event_record_id).where(
+                PrintJob.server_id == server.id, PrintJob.event_record_id.in_(record_ids)
+            )
+        )
+    )
+    users: dict[str, User] = {}
+    printers: dict[str, Printer] = {}
+    accepted = 0
+    seen: set[int] = set()
+    for job in jobs:
+        if job.record_id in existing or job.record_id in seen:
+            continue
+        seen.add(job.record_id)
+        user = _get_or_create_user(db, normalize_username(job.user), users)
+        printer = _get_or_create_printer(db, server, job.printer.strip(), printers)
+        copies = max(job.copies or 1, 1)
+        total = job.pages if settings.pages_include_copies else job.pages * copies
+        printed_at = job.printed_at if job.printed_at.tzinfo else job.printed_at.replace(tzinfo=UTC)
+        db.add(
+            PrintJob(
+                server_id=server.id,
+                printer_id=printer.id,
+                user_id=user.id,
+                department_id=user.department_id,
+                event_record_id=job.record_id,
+                spool_job_id=job.job_id,
+                document=(job.document or "")[:255] if settings.store_document_names else HIDDEN_DOCUMENT,
+                client_host=(job.client or "")[:255] or None,
+                port=(job.port or "")[:255] or None,
+                size_bytes=job.size_bytes,
+                pages=job.pages,
+                copies=copies,
+                total_pages=total,
+                color=job.color,
+                duplex=job.duplex,
+                cost=job_cost(printer, total, job.color, settings),
+                printed_at=printed_at.astimezone(UTC),
+            )
+        )
+        accepted += 1
+    server.last_seen_at = datetime.now(UTC)
+    db.commit()
+    return accepted, len(jobs) - accepted

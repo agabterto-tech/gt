@@ -1,0 +1,105 @@
+# Bilhetador — bilhetagem de impressão
+
+Sistema próprio de contabilização de impressões (print accounting) para os servidores de impressão
+Windows Server 2016, com cerca de 1.100 usuários. Ele reproduz as funcionalidades principais de
+soluções comerciais como o PaperCut (coleta por servidor, custo por página, cotas, integração com o
+AD e relatórios), mas foi escrito do zero, sem código nem marca de terceiros.
+
+| Parte | Tecnologia | Onde roda |
+|---|---|---|
+| Agente coletor | PowerShell 5.1 + tarefa agendada (SYSTEM) | Cada servidor de impressão |
+| API + painel | Python 3.13, FastAPI, SQLAlchemy | Servidor central (Docker) |
+| Banco | PostgreSQL 16 | Servidor central (Docker) |
+| Proxy TLS | nginx | Servidor central (Docker) |
+
+Detalhes de arquitetura, modelo de dados e decisões em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+
+## Funcionalidades
+
+- **Coleta** dos eventos 307 e 805 do log `PrintService/Operational`: usuário, estação, impressora,
+  documento, páginas, cópias e cor. Fila local quando a API está fora e envio idempotente.
+- **Custo por página** PB e cor, por impressora (com tarifa padrão). O custo é gravado no momento da
+  impressão, então mudar a tarifa não altera o histórico.
+- **Cotas mensais** em páginas por usuário e por setor, com situação Dentro, Atenção (80%) e Excedida.
+- **Active Directory**: login pelo AD com perfis por grupo (Administrador ou Consulta), sincronização
+  de usuários, setores (`department`) e centro de custo (atributo configurável).
+- **Painel** com KPIs, comparação com o período anterior, páginas por dia (PB e cor), composição,
+  ranking de usuários, setores e impressoras, e saúde dos agentes.
+- **Relatórios** por setor, usuário, impressora e servidor, e **extrato** filtrável, todos com
+  exportação CSV pronta para Excel pt-BR.
+- **Auditoria** de logins e alterações administrativas.
+
+## Implantação
+
+### 1. Servidor central (Linux com Docker)
+
+```bash
+cd bilhetador
+cp .env.example .env               # preencha senhas, AD e tarifas
+openssl rand -hex 32               # cole em BILHETADOR_SECRET_KEY
+mkdir certs                        # bilhetador.crt / bilhetador.key da CA interna
+docker compose build
+docker compose run --rm app python -m app.cli hash-password   # cole em BILHETADOR_ADMIN_PASSWORD_HASH
+docker compose up -d
+```
+
+Acesse `https://<servidor>/`. A sincronização com o AD pode ser feita pelo botão em **Usuários** e
+agendada diariamente:
+
+```bash
+# crontab do host
+0 6 * * * cd /opt/bilhetador && docker compose exec -T app python -m app.cli ad-sync
+```
+
+Pré-requisitos do AD: uma conta de serviço só leitura (`BILHETADOR_LDAP_BIND_DN`) e dois grupos,
+um para administradores e outro para consulta. Use `ldaps://`.
+
+### 2. Agente em cada servidor de impressão (Windows Server 2016)
+
+1. No painel, em **Servidores**, cadastre `PRINTSRV01` (por exemplo) e copie a chave exibida.
+2. No servidor de impressão, como Administrador:
+
+```powershell
+cd C:\caminho\bilhetador\agent
+.\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_...
+# -ImportHistory envia também o que já existe no log
+```
+
+O instalador habilita o log `PrintService/Operational` (256 MB), grava a chave cifrada com DPAPI da
+máquina em `C:\ProgramData\Bilhetador` (acesso só para SYSTEM e Administradores) e cria a tarefa
+**Bilhetador Agent**, que roda a cada minuto. O certificado do servidor central precisa ser
+confiável no Windows (CA interna distribuída por GPO).
+
+Repita para os três servidores. Cada servidor tem a sua chave, que pode ser rotacionada pelo painel.
+
+### Homologação com dados fictícios
+
+```bash
+docker compose run --rm app python -m app.cli seed-demo   # 3 servidores, 1.100 usuários, ~30 mil trabalhos
+```
+
+## Desenvolvimento
+
+```bash
+cd server
+pip install -r requirements-dev.txt
+python -m pytest -q
+BILHETADOR_DATABASE_URL=sqlite:///dev.db BILHETADOR_SECRET_KEY=dev BILHETADOR_COOKIE_SECURE=false \
+  uvicorn app.main:app --reload
+```
+
+A documentação interativa da API fica em `/api/docs`.
+
+## Limitações conhecidas (fase 1)
+
+- **Duplex** não aparece nos eventos do Windows, então o campo fica vazio. A fase 2 prevê um serviço
+  nativo que lê o DEVMODE do trabalho no spooler.
+- **Bloqueio por cota em tempo real** (pausar ou cancelar o trabalho antes de imprimir) também exige o
+  serviço nativo. Hoje as cotas são monitoradas, não bloqueadas.
+- Alguns drivers já informam no evento 307 o total de páginas multiplicado pelas cópias. Nesse caso,
+  ajuste `BILHETADOR_PAGES_INCLUDE_COPIES=true`.
+- Se os nomes de documentos vierem genéricos, habilite a GPO *Permitir nome do trabalho nos logs de
+  eventos* (Impressoras). Para LGPD, `BILHETADOR_STORE_DOCUMENT_NAMES=false` deixa de gravar os nomes.
+- Identidade visual: as cores seguem a paleta institucional Unimed. O arquivo
+  `server/app/static/logo.svg` é um ícone provisório. Substitua pelo logotipo oficial fornecido pelo
+  Marketing, e a fonte *Unimed Sans* é usada automaticamente se estiver instalada nas estações.
