@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Department, User
-from app.security import Principal
+from app.security import Principal, principal_from_group
 
 log = logging.getLogger(__name__)
 
@@ -38,8 +38,8 @@ def _attr(entry, name: str) -> str | None:
     return str(value).strip() if value else None
 
 
-def authenticate(settings: Settings, username: str, password: str) -> Principal | None:
-    """Valida credenciais no AD e resolve o perfil pelo grupo. None = negado."""
+def verify_credentials(settings: Settings, username: str, password: str) -> tuple[str, str, set[str]] | None:
+    """Valida login e senha no AD. Retorna (login, nome, grupos) ou None."""
     if not ad_enabled(settings) or not password:
         return None
     sam = username.split("\\")[-1].split("@")[0]
@@ -59,12 +59,19 @@ def authenticate(settings: Settings, username: str, password: str) -> Principal 
     except LDAPException as exc:
         log.info("Falha de bind LDAP para %s: %s", sam, type(exc).__name__)
         return None
+    return sam.lower(), _attr(entry, "displayName") or sam, groups
 
-    display = _attr(entry, "displayName") or sam
+
+def authenticate(settings: Settings, username: str, password: str) -> Principal | None:
+    """Login por grupo do AD (sem conta cadastrada no painel). None = negado."""
+    found = verify_credentials(settings, username, password)
+    if found is None:
+        return None
+    sam, display, groups = found
     if settings.ldap_admin_group_dn and settings.ldap_admin_group_dn.lower() in groups:
-        return Principal(sam.lower(), display, "admin")
+        return principal_from_group(sam, display, "admin")
     if settings.ldap_viewer_group_dn and settings.ldap_viewer_group_dn.lower() in groups:
-        return Principal(sam.lower(), display, "viewer")
+        return principal_from_group(sam, display, "viewer")
     return None  # usuário válido mas sem grupo autorizado
 
 

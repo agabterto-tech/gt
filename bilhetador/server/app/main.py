@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import admin, agent, alerts, auth, reports, supplies, users
+from app.routers import access, admin, agent, alerts, auth, reports, supplies, users
 
 STATIC = Path(__file__).parent / "static"
 # Contêiner: /app/agent; repositório: bilhetador/agent
@@ -79,7 +79,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router):
+for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router):
     app.include_router(r)
 
 

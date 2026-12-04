@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.models import Department, PrintJob, Printer, PrintServer, User
 from app.services.periods import local_day, local_range, month_bounds
 
-GroupBy = Literal["user", "department", "printer", "server"]
+GroupBy = Literal["user", "department", "printer", "server", "client", "day", "month"]
 
 _color_pages = func.coalesce(func.sum(case((PrintJob.color.is_(True), PrintJob.total_pages), else_=0)), 0)
 _total_pages = func.coalesce(func.sum(PrintJob.total_pages), 0)
@@ -88,8 +88,30 @@ def daily(db: Session, start: date, end: date, user_id: int | None = None, where
     return out
 
 
+def _grouped_flat(db: Session, start: date, end: date, by: str, limit: int | None, user_id: int | None,
+                  where: tuple) -> list[dict]:
+    """Agrupamentos sem cadastro próprio: estação, dia e mês."""
+    key = func.coalesce(PrintJob.client_host, "(sem estação)") if by == "client" else local_day(db, PrintJob.printed_at)
+    rows = db.execute(select(key, _jobs, _total_pages, _color_pages, _total_cost)
+                      .where(*_in_period(start, end, user_id, where)).group_by(key)).all()
+    acc: dict[str, list] = {}
+    for k, jobs, pages, color, cost in rows:
+        name = str(k)[:7] if by == "month" else str(k)
+        a = acc.setdefault(name, [0, 0, 0, Decimal(0)])
+        a[0] += jobs
+        a[1] += int(pages)
+        a[2] += int(color)
+        a[3] += Decimal(cost)
+    out = [{"id": None, "name": n, "detail": None, "jobs": a[0], "pages": a[1], "color_pages": a[2],
+            "cost": a[3].quantize(Decimal("0.01"))} for n, a in acc.items()]
+    out.sort(key=(lambda r: r["name"]) if by in ("day", "month") else (lambda r: -r["pages"]))
+    return out[:limit] if limit else out
+
+
 def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None = None,
             user_id: int | None = None, where: tuple = ()) -> list[dict]:
+    if by in ("client", "day", "month"):
+        return _grouped_flat(db, start, end, by, limit, user_id, where)
     if by == "user":
         key = (User.id, User.username, User.display_name)
         stmt = select(*key, _jobs, _total_pages, _color_pages, _total_cost).join(User, PrintJob.user_id == User.id)
@@ -120,7 +142,7 @@ def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None 
 def servers_status(db: Session) -> list[dict]:
     now = datetime.now(UTC)
     out = []
-    for s in db.scalars(select(PrintServer).order_by(PrintServer.name)):
+    for s in db.scalars(select(PrintServer).where(PrintServer.name != "MANUAL").order_by(PrintServer.name)):
         seen = s.last_seen_at
         if seen is not None and seen.tzinfo is None:
             seen = seen.replace(tzinfo=UTC)
@@ -143,16 +165,17 @@ def quota_status(db: Session, day: date) -> dict:
         return pct, "excedida" if pct >= 100 else "alerta" if pct >= warn else "ok"
 
     user_rows = db.execute(
-        select(User.id, User.username, User.display_name, User.monthly_page_quota,
+        select(User.id, User.username, User.display_name, User.department_id, User.monthly_page_quota,
                Department.monthly_page_quota, func.coalesce(func.sum(PrintJob.total_pages), 0))
         .outerjoin(Department, User.department_id == Department.id)
         .join(PrintJob, (PrintJob.user_id == User.id) & period[0] & period[1])
-        .group_by(User.id, User.username, User.display_name, User.monthly_page_quota, Department.monthly_page_quota)
+        .group_by(User.id, User.username, User.display_name, User.department_id, User.monthly_page_quota,
+                  Department.monthly_page_quota)
     ).all()
     users = []
-    for uid, username, display, quota, _dept_quota, used in user_rows:
+    for uid, username, display, dept_id, quota, _dept_quota, used in user_rows:
         pct, st = status(int(used), quota)
-        users.append({"id": uid, "username": username, "display_name": display,
+        users.append({"id": uid, "username": username, "display_name": display, "department_id": dept_id,
                       "quota": quota, "used": int(used), "pct": pct, "status": st})
 
     dept_rows = db.execute(

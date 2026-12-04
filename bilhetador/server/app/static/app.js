@@ -10,7 +10,7 @@ const monthLabel = (ym) => fmtMonth.format(new Date(`${ym}-15T12:00:00`));
 const fmtMoney = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const fmtDateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const SVG_NS = "http://www.w3.org/2000/svg";
-const ROLES = { admin: "Administrador", viewer: "Consulta" };
+const ROLES = { admin: "Administrador", gestor: "Gestor de setor", operador: "Operador de impressão", consulta: "Consulta", personalizado: "Personalizado", viewer: "Consulta" };
 
 /* ---------- utilidades DOM ---------- */
 function h(tag, attrs = {}, ...children) {
@@ -36,7 +36,8 @@ const iso = (d) => d.toISOString().slice(0, 10);
 const localIso = (d) => iso(new Date(d.getTime() - d.getTimezoneOffset() * 60000));
 const money = (v) => fmtMoney.format(Number(v || 0));
 const int = (v) => fmtInt.format(Number(v || 0));
-const isAdmin = () => state.me?.role === "admin";
+const can = (p) => !!state.me?.permissions?.includes(p);
+const isAdmin = () => can("gerir_acessos");
 
 function toast(msg, err = false) {
   const t = $("#toast");
@@ -89,7 +90,7 @@ function startApp() {
   $("#me-name").textContent = state.me.display_name;
   $("#me-role").textContent = ROLES[state.me.role] || state.me.role;
   $("#me-avatar").textContent = state.me.display_name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
-  document.querySelectorAll("[data-admin]").forEach((el) => (el.hidden = !isAdmin()));
+  document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !el.dataset.perm.split(" ").some(can)));
   if (!state.start) setRange("month");
   route();
   refreshBadge(); setInterval(refreshBadge, 120000);
@@ -120,6 +121,68 @@ document.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("cli
   render();
 }));
 
+
+/* ---------- exportação ---------- */
+const FORMATS = [["pdf", "PDF"], ["xlsx", "Excel (.xlsx)"], ["csv", "CSV"]];
+function exportMenu(url, label = "Exportar") {
+  const menu = h("details", { class: "export" }, h("summary", { class: "btn sm" }, label),
+    h("div", { class: "export-menu" }, FORMATS.map(([f, l]) => h("button", { type: "button", onclick: () => { menu.open = false; download(url(f)); } }, l))));
+  return menu;
+}
+
+/* ---------- detalhe de uma impressão ---------- */
+async function jobDetail(id) {
+  const j = await api(`/api/v1/jobs/${id}`);
+  const dlg = h("dialog", { class: "modal wide" });
+  const row = (label, value) => h("div", { class: "kv" }, h("span", {}, label), h("strong", {}, value ?? "—"));
+  const go = (patch, view = "extrato") => { Object.assign(fs("jobs"), { department_id: "", server_id: "", printer_id: "", q: "", client_host: "", document: "", color: "", duplex: "", min_pages: "", max_pages: "" }, patch, { page: 1 }); dlg.close(); if (location.hash === `#${view}`) render(); else location.hash = `#${view}`; };
+  const size = j.size_bytes ? `${fmtInt.format(Math.round(j.size_bytes / 1024))} KB` : null;
+  dlg.append(h("div", { class: "modal-body" },
+    h("div", { class: "job-head" }, h("div", {}, h("p", { class: "eyebrow" }, j.manual ? "Lançamento manual" : `Trabalho ${j.spool_job_id ?? ""}`),
+      h("h2", {}, j.document || (can("ver_documentos") ? "Documento sem nome" : "Documento oculto"))),
+      h("div", { class: "job-total" }, h("strong", {}, int(j.total_pages)), h("span", {}, "páginas"))),
+    h("div", { class: "kv-grid" },
+      row("Data e hora", fmtDateTime.format(new Date(j.printed_at))),
+      row("Usuário", `${j.display_name || j.username} (${j.username})`),
+      row("Setor", j.department),
+      row("Impressora", j.printer), row("Local", j.printer_location), row("Servidor", j.server),
+      row("Estação", j.client_host), row("Porta", j.port),
+      row("Páginas × cópias", `${j.pages} × ${j.copies}`),
+      row("Cor", j.color == null ? "Não informado" : j.color ? "Colorida" : "Preto e branco"),
+      row("Frente e verso", j.duplex == null ? "Não informado" : j.duplex ? "Sim" : "Não"),
+      row("Tamanho do arquivo", size),
+      row("Custo por página", j.unit_cost != null ? money(j.unit_cost) : null), row("Custo total", money(j.cost)),
+      row("Coletado em", fmtDateTime.format(new Date(j.ingested_at))),
+      row("Registro no Windows", j.manual ? "—" : String(j.event_record_id))),
+    h("div", { class: "toolbar job-actions" },
+      h("a", { class: "btn sm", href: `#usuario/${j.user_id}`, onclick: () => dlg.close() }, "Abrir usuário"),
+      h("button", { class: "btn sm", onclick: () => go({ q: j.username }) }, "Impressões deste usuário"),
+      h("button", { class: "btn sm", onclick: () => go({ printer_id: String(j.printer_id) }) }, "Desta impressora"),
+      j.client_host ? h("button", { class: "btn sm", onclick: () => go({ client_host: j.client_host }) }, "Desta estação") : null),
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+const openJob = (j) => jobDetail(j.id).catch((err) => toast(err.message, true));
+
+function manualJobModal(printers, done) {
+  openModal("Lançar impressão manual", [
+    { name: "username", label: "Login do usuário", required: true, max: 128, placeholder: "nome.sobrenome", hint: "O usuário precisa estar cadastrado" },
+    { name: "printer_id", label: "Impressora / copiadora", type: "select", options: printers.map((p) => [p.id, p.name]) },
+    { name: "pages", label: "Páginas", type: "number", min: 1, step: 1, required: true },
+    { name: "copies", label: "Cópias", type: "number", min: 1, step: 1, value: 1 },
+    { name: "color", label: "Colorida", type: "checkbox" },
+    { name: "duplex", label: "Frente e verso", type: "checkbox" },
+    { name: "document", label: "Descrição", max: 255, placeholder: "Ex.: apostila do treinamento" },
+    { name: "printed_at", label: "Data e hora", type: "datetime-local", hint: "Vazio = agora" },
+  ], { submit: "Lançar", onSubmit: async (v) => {
+    const body = { ...v, printer_id: Number(v.printer_id), copies: v.copies || 1, printed_at: v.printed_at ? new Date(v.printed_at).toISOString() : null };
+    const r = await api("/api/v1/jobs/manual", { method: "POST", body });
+    toast(`Lançado: ${int(r.total_pages)} páginas, ${money(r.cost)}.`); done();
+  } });
+}
 
 /* ---------- filtros reutilizáveis ---------- */
 const FS = {};                          // estado de filtros por tela (persiste durante a sessão)
@@ -208,11 +271,13 @@ const VIEWS = {
   setores: { title: "Setores e centros de custo", eyebrow: "Cadastros", period: false, render: viewDepartments },
   servidores: { title: "Servidores de impressão", eyebrow: "Coleta", period: false, render: viewServers },
   auditoria: { title: "Auditoria", eyebrow: "Segurança", period: false, render: viewAudit },
+  acessos: { title: "Acessos e permissões", eyebrow: "Segurança", period: false, render: viewAccess },
 };
 window.addEventListener("hashchange", route);
 function route() {
-  const [name, param] = (location.hash.slice(1) || "painel").split("/");
-  state.view = VIEWS[name] ? name : "painel";
+  const home = can("ver_relatorios") ? "painel" : "insumos";
+  const [name, param] = (location.hash.slice(1) || home).split("/");
+  state.view = VIEWS[name] ? name : home;
   state.param = param;
   LK = null;
   const active = VIEWS[state.view].nav || state.view;
@@ -290,12 +355,15 @@ function rankList(rows, { sub, value = (r) => r.pages, fmt = (r) => `${int(r.pag
     h("div", { class: "bar" }, h("span", { style: `width:${(100 * value(r)) / max}%` })))));
 }
 
-function table(cols, rows, empty = "Nenhum registro.") {
+function table(cols, rows, empty = "Nenhum registro.", { onRow } = {}) {
   if (!rows.length) return h("p", { class: "empty" }, empty);
   const label = (c) => (typeof c.t === "string" ? c.t : "");
-  return h("div", { class: "table-wrap" }, h("table", { class: "stack" },
+  const rowAttrs = (row) => (onRow ? { class: "clickable", tabindex: "0", title: "Ver detalhes",
+    onclick: (e) => { if (!e.target.closest("a,button,input,select,label")) onRow(row); },
+    onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) onRow(row); } } : {});
+  return h("div", { class: "table-wrap" }, h("table", { class: "stack" + (onRow ? " rows-click" : "") },
     h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.r ? "r" : "" }, c.t)))),
-    h("tbody", {}, rows.map((row) => h("tr", {}, cols.map((c) =>
+    h("tbody", {}, rows.map((row) => h("tr", rowAttrs(row), cols.map((c) =>
       h("td", { class: [c.r ? "r num" : "", c.cls || ""].join(" "), "data-label": label(c) }, c.v(row))))))));
 }
 const pill = (cls, text) => h("span", { class: `pill ${cls}` }, text);
@@ -404,7 +472,9 @@ async function viewJobs() {
     st.page ||= 1;
     const data = await api(`/api/v1/jobs?${qs(params({ page: st.page, page_size: 50 }))}`);
     const pages = Math.max(1, Math.ceil(data.total / data.page_size));
-    return card("Trabalhos impressos", h("button", { class: "btn primary sm", onclick: () => download(`/api/v1/jobs/export?${qs(params())}`) }, "Exportar CSV"),
+    return card("Trabalhos impressos", h("div", { class: "toolbar" },
+      can("lancar_impressoes") ? h("button", { class: "btn primary sm", onclick: () => manualJobModal(lk.printers, reloadJobs) }, "Lançar impressão") : null,
+      exportMenu((f) => `/api/v1/jobs/export?${qs(params({ fmt: f }))}`)),
       table([
         { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
         { t: "Usuário", v: (j) => h("div", {}, h("strong", {}, j.display_name || j.username), h("div", { class: "muted small" }, [j.username, j.department].filter(Boolean).join(" · "))) },
@@ -413,7 +483,7 @@ async function viewJobs() {
         { t: "Páginas", r: true, v: (j) => h("div", {}, h("strong", {}, int(j.total_pages)), h("div", { class: "muted small" }, `${j.pages} × ${j.copies} cópia(s)`)) },
         { t: "Tipo", v: (j) => h("div", {}, j.color ? pill("cor", "Cor") : pill("neutral", "PB"), j.duplex == null ? null : h("div", { class: "muted small" }, j.duplex ? "Frente e verso" : "Um lado")) },
         { t: "Custo", r: true, v: (j) => money(j.cost) },
-      ], data.items, "Nenhuma impressão encontrada com esses filtros."),
+      ], data.items, "Nenhuma impressão encontrada com esses filtros.", { onRow: openJob }),
       h("div", { class: "pager" }, h("span", {}, `${int(data.total)} trabalhos · página ${data.page} de ${pages}`),
         h("div", { class: "toolbar" },
           h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { st.page--; reloadJobs(); } }, "Anterior"),
@@ -423,23 +493,48 @@ async function viewJobs() {
   return withFilters(defs, st, build);
 }
 
+const REPORT_KINDS = [["department", "Por setor / centro de custo"], ["user", "Por usuário"], ["printer", "Por impressora"], ["server", "Por servidor"],
+  ["client", "Por estação"], ["month", "Por mês"], ["day", "Por dia"]];
 async function viewReports() {
   const lk = await lookups();
-  return withFilters(jobDefs(lk, [{ key: "rq", label: "Buscar nas tabelas", placeholder: "Nome, setor ou servidor", wide: true }]), fs("jobs"), reportsBody);
+  return withFilters(jobDefs(lk, [
+    { key: "rtype", label: "Relatório", type: "select", sort: true, options: [["", "Todos os relatórios"], ...REPORT_KINDS] },
+    { key: "rq", label: "Buscar nas tabelas", placeholder: "Nome, setor ou servidor" },
+  ]), fs("jobs"), reportsBody);
 }
+const reportDrill = (k) => ({
+  user: (r) => { location.hash = `#usuario/${r.id}`; },
+  department: (r) => r.id && goJobs({ department_id: String(r.id) }),
+  printer: (r) => goJobs({ printer_id: String(r.id) }),
+  server: (r) => goJobs({ server_id: String(r.id) }),
+  client: (r) => goJobs({ client_host: r.name === "(sem estação)" ? "" : r.name }),
+  day: (r) => { state.start = r.name; state.end = r.name; goJobs({}); },
+  month: (r) => { const [y, m] = r.name.split("-").map(Number); state.start = `${r.name}-01`; state.end = localIso(new Date(y, m, 0)); goJobs({}); },
+}[k]);
+function goJobs(patch) {
+  Object.assign(fs("jobs"), patch, { page: 1 });
+  $("#start").value = state.start; $("#end").value = state.end;
+  location.hash = "#extrato";
+}
+const reportName = (k, r) => (k === "day" ? r.name.split("-").reverse().join("/") : k === "month" ? monthLabel(r.name) : r.name);
 async function reportsBody(st) {
-  const kinds = [["department", "Por setor / centro de custo"], ["user", "Por usuário"], ["printer", "Por impressora"], ["server", "Por servidor"]];
+  const kinds = st.rtype ? REPORT_KINDS.filter(([k]) => k === st.rtype) : REPORT_KINDS;
   const results = await Promise.all(kinds.map(([k]) => api(`/api/v1/reports/${k}?${qs(jobParams(st))}`)));
-  return kinds.map(([k, title], i) => card(title,
-    h("button", { class: "btn sm", onclick: () => download(`/api/v1/reports/${k}?${qs({ ...jobParams(st), fmt: "csv" })}`) }, "Exportar CSV"),
-    table([
-      { t: "Nome", v: (r) => r.name },
-      { t: k === "printer" ? "Servidor" : k === "department" ? "Centro de custo" : "Detalhe", v: (r) => r.detail || "—" },
-      { t: "Trabalhos", r: true, v: (r) => int(r.jobs) },
-      { t: "Páginas", r: true, v: (r) => int(r.pages) },
-      { t: "Cor", r: true, v: (r) => int(r.color_pages) },
-      { t: "Custo", r: true, v: (r) => money(r.cost) },
-    ], results[i].rows.filter((r) => has(`${r.name} ${r.detail}`, st.rq)).slice(0, 50), "Sem impressões no período e filtros escolhidos.")));
+  return kinds.map(([k, title], i) => {
+    const flat = ["client", "day", "month"].includes(k);
+    const rows = results[i].rows.filter((r) => has(`${reportName(k, r)} ${r.detail}`, st.rq));
+    return card(`${title} (${int(rows.length)})`,
+      exportMenu((f) => `/api/v1/reports/${k}?${qs({ ...jobParams(st), fmt: f })}`),
+      table([
+        { t: k === "day" ? "Dia" : k === "month" ? "Mês" : k === "client" ? "Estação" : "Nome", v: (r) => h("strong", {}, reportName(k, r)) },
+        ...(flat ? [] : [{ t: k === "printer" ? "Servidor" : k === "department" ? "Centro de custo" : k === "user" ? "Nome completo" : "Descrição", v: (r) => r.detail || "—" }]),
+        { t: "Trabalhos", r: true, v: (r) => int(r.jobs) },
+        { t: "Páginas", r: true, v: (r) => int(r.pages) },
+        { t: "Cor", r: true, v: (r) => int(r.color_pages) },
+        { t: "Custo", r: true, v: (r) => money(r.cost) },
+      ], st.rtype ? rows : rows.slice(0, 15), "Sem impressões no período e filtros escolhidos.", { onRow: reportDrill(k) }),
+      !st.rtype && rows.length > 15 ? h("p", { class: "muted small" }, `Mostrando 15 de ${int(rows.length)}. Escolha este relatório no filtro "Relatório" para ver todos, ou exporte.`) : null);
+  });
 }
 
 async function viewQuotas() {
@@ -458,6 +553,7 @@ function quotasBody(q, st) {
   const quotaCol = (r) => (r.quota ? h("div", { style: "min-width:180px" }, h("div", { class: "small num" }, `${int(r.used)} de ${int(r.quota)} (${fmtPct.format(r.pct)}%)`),
     h("div", { class: `bar ${r.status}` }, h("span", { style: `width:${Math.min(100, r.pct)}%` }))) : h("span", { class: "muted" }, `${int(r.used)} páginas`));
   return [
+    h("div", { class: "toolbar page-actions" }, exportMenu((f) => `/api/v1/quotas/export?fmt=${f}`, "Exportar cotas")),
     st.scope === "user" ? null : card(`Setores · ${monthLabel(q.month)}`, null, table([
       { t: "Setor", v: (r) => r.name }, { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
     ], depts, "Nenhum setor com esses filtros.")),
@@ -469,7 +565,7 @@ function quotasBody(q, st) {
 }
 
 function numInput(value, onSave, { step = "1", placeholder = "" } = {}) {
-  const input = h("input", { type: "number", min: "0", step, value: value ?? "", placeholder, disabled: !isAdmin() });
+  const input = h("input", { type: "number", min: "0", step, value: value ?? "", placeholder, disabled: !can("gerir_impressoras") });
   input.addEventListener("change", async () => {
     try { await onSave(input.value === "" ? null : input.value); toast("Alteração salva."); }
     catch (err) { toast(err.message, true); }
@@ -495,15 +591,31 @@ async function viewPrinters() {
     && (!st.server_id || p.server_id === Number(st.server_id)) && (!st.status || p.status === st.status)
     && (!st.color || p.is_color === (st.color === "1")) && (!st.shared || !!p.shared === (st.shared === "1"))
     && (!st.tariff || (st.tariff === "custom") === (p.cost_mono != null || p.cost_color != null))
-    && (!st.active || p.active !== false === (st.active === "1"))), srv, defaults, patch));
+    && (!st.active || p.active !== false === (st.active === "1"))), srv, defaults, patch, servers));
 }
-function printersBody(printers, srv, defaults, patch) {
-  return card(`Impressoras descobertas (${int(printers.length)})`, h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor (vazio = padrão)`),
+function printerCreateModal(servers) {
+  openModal("Nova impressora", [
+    { name: "name", label: "Nome", required: true, max: 255, placeholder: "COPIADORA-RH" },
+    { name: "server_id", label: "Servidor", type: "select", options: [["", "Sem servidor (copiadora / lançamento manual)"], ...servers.filter((x) => x.name !== "MANUAL").map((x) => [x.id, x.name])] },
+    { name: "location", label: "Local", max: 255 },
+    { name: "is_color", label: "Colorida", type: "checkbox" },
+    { name: "cost_mono", label: "R$/página PB", type: "number", min: 0, step: "0.0001", hint: "Vazio = tarifa padrão" },
+    { name: "cost_color", label: "R$/página cor", type: "number", min: 0, step: "0.0001", hint: "Vazio = tarifa padrão" },
+  ], { onSubmit: async (v) => {
+    await api("/api/v1/printers", { method: "POST", body: { ...v, server_id: v.server_id ? Number(v.server_id) : null } });
+    toast("Impressora cadastrada."); render();
+  } });
+}
+function printersBody(printers, srv, defaults, patch, servers) {
+  return card(`Impressoras (${int(printers.length)})`, h("div", { class: "toolbar" },
+      h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor`),
+      can("gerir_impressoras") ? h("button", { class: "btn primary sm", onclick: () => printerCreateModal(servers) }, "Nova impressora") : null,
+      exportMenu((f) => `/api/v1/printers/export?fmt=${f}`)),
     table([
       { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário"), p.location ? h("div", { class: "muted small" }, p.location) : null) },
       { t: "Servidor / rede", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, [p.host_address || p.port_name, p.share_name && `\\\\${srv[p.server_id] || ""}\\${p.share_name}`].filter(Boolean).join(" · ") || "—")) },
       { t: "Status", v: (p) => h("div", {}, p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—", h("div", { class: "muted small" }, DUPLEX[p.duplex_default] || p.duplex_default || "")) },
-      { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !isAdmin() });
+      { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !can("gerir_impressoras") });
         c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
       { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },
       { t: "R$/pág cor", v: (p) => numInput(p.cost_color, (v) => patch(p.id, { cost_color: v }), { step: "0.01", placeholder: defaults.cost_color }) },
@@ -619,10 +731,10 @@ async function viewUsers() {
       { t: "Uso no mês", v: (u) => usageCell(u.month_pages, u.monthly_page_quota) },
       { t: "Custo", r: true, v: (u) => money(u.month_cost) },
       { t: "Saldo", r: true, v: (u) => (u.balance == null ? h("span", { class: "muted" }, "—") : h("span", { class: Number(u.balance) < 0 ? "neg" : "" }, money(u.balance))) },
-      { t: "", cls: "actions", v: (u) => (isAdmin() ? h("button", { class: "btn sm", onclick: () => userModal(u, depts, load) }, "Editar") : null) },
+      { t: "", cls: "actions", v: (u) => (can("gerir_usuarios") ? h("button", { class: "btn sm", onclick: () => userModal(u, depts, load) }, "Editar") : null) },
     ], data.items, "Nenhum usuário encontrado."),
     h("div", { class: "pager" }, h("span", {}, `${int(data.total)} usuários · página ${data.page} de ${pages}`,
-      isAdmin() && data.total > data.items.length && selected.size < data.total
+      can("gerir_usuarios") && data.total > data.items.length && selected.size < data.total
         ? h("button", { class: "linkbtn", onclick: () => selectAllFiltered(data.total) }, `Selecionar os ${int(data.total)} do filtro`) : null),
     h("div", { class: "toolbar" },
       h("button", { class: "btn sm", disabled: st.page <= 1, onclick: () => { st.page--; load(); } }, "Anterior"),
@@ -631,7 +743,7 @@ async function viewUsers() {
   }
   await load();
 
-  const adminButtons = isAdmin() ? [
+  const adminButtons = can("gerir_usuarios") ? [
     h("button", { class: "btn primary sm", onclick: () => userModal(null, depts, load) }, "Novo usuário"),
     h("button", { class: "btn sm", onclick: () => importModal(load) }, "Importar CSV"),
     h("button", { class: "btn sm", onclick: async (e) => {
@@ -642,7 +754,7 @@ async function viewUsers() {
   ] : [];
   return [
     card("Usuários", h("div", { class: "toolbar" }, ...adminButtons,
-      h("button", { class: "btn sm", onclick: () => download("/api/v1/users/export") }, "Exportar CSV")),
+      exportMenu((f) => `/api/v1/users/export?${new URLSearchParams(clean({ ...st, page: "", fmt: f }))}`)),
     filterBarUsers, bulkBar, body),
   ];
 }
@@ -657,7 +769,7 @@ async function viewUserDetail() {
   const initials = (u.display_name || u.username).split(/[\s.]+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
   const info = (label, value) => h("div", { class: "info" }, h("span", { class: "muted small" }, label), h("strong", {}, value || "—"));
 
-  const actions = isAdmin() ? h("div", { class: "toolbar" },
+  const actions = can("gerir_usuarios") ? h("div", { class: "toolbar" },
     h("button", { class: "btn primary sm", onclick: () => userModal(u, depts, reload) }, "Editar"),
     h("button", { class: "btn sm", onclick: () => openModal("Lançar crédito ou débito", [
       { name: "amount", label: "Valor (R$)", type: "number", step: 0.01, required: true, hint: "Positivo adiciona saldo, negativo debita" },
@@ -694,7 +806,7 @@ async function viewUserDetail() {
       { t: "Páginas", r: true, v: (j) => int(j.total_pages) },
       { t: "Tipo", v: (j) => (j.color ? pill("cor", "Cor") : pill("neutral", "PB")) },
       { t: "Custo", r: true, v: (j) => money(j.cost) },
-    ], d.recent_jobs, "Este usuário ainda não imprimiu.")),
+    ], d.recent_jobs, "Este usuário ainda não imprimiu.", { onRow: openJob })),
     card("Lançamentos de saldo", null, table([
       { t: "Data", v: (t) => fmtDateTime.format(new Date(t.at)) },
       { t: "Valor", r: true, v: (t) => h("span", { class: Number(t.amount) < 0 ? "neg" : "pos" }, money(t.amount)) },
@@ -779,22 +891,23 @@ async function viewSupplies() {
       kpi("Toner em atenção", int(warn), h("span", { class: "delta flat" }, "nível baixo")),
       kpi("Itens com estoque baixo", int(low), h("span", { class: "delta flat" }, "no almoxarifado")),
       kpi("Impressoras monitoradas", int(byPrinter.size), h("span", { class: "delta flat" }, "com leitura SNMP"))),
-    card("Níveis nas impressoras", null, printerCards.length ? h("div", { class: "pgrid" }, ...printerCards)
+    card("Níveis nas impressoras", exportMenu((f) => `/api/v1/supplies/export?kind=levels&fmt=${f}`), printerCards.length ? h("div", { class: "pgrid" }, ...printerCards)
       : h("p", { class: "empty" }, "Nenhuma leitura ainda. O agente 1.2 consulta o toner por SNMP a cada hora; verifique se a impressora responde SNMP e a comunidade configurada.")),
-    card("Estoque", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => itemEditor(null) }, "Novo item") : null, table([
+    card("Estoque", h("div", { class: "toolbar" }, can("gerir_insumos") ? h("button", { class: "btn primary sm", onclick: () => itemEditor(null) }, "Novo item") : null,
+      exportMenu((f) => `/api/v1/supplies/export?kind=items&fmt=${f}`)), table([
       { t: "Item", v: (i) => h("div", {}, h("strong", {}, i.name), i.active ? null : h("span", { class: "muted small" }, " (inativo)"), h("div", { class: "muted small" }, i.compatible_models || "")) },
       { t: "Tipo", v: (i) => KIND_LABEL[i.kind] || i.kind },
       { t: "Saldo", r: true, v: (i) => `${int(i.quantity)} ${i.unit}` },
       { t: "Mínimo", r: true, v: (i) => int(i.min_quantity) },
       { t: "Situação", v: (i) => pill(`sev-${i.severity}`, i.quantity <= 0 ? "Zerado" : SEV[i.severity]) },
-      { t: "", cls: "actions", v: (i) => (isAdmin() ? h("div", { class: "toolbar" },
+      { t: "", cls: "actions", v: (i) => (can("gerir_insumos") ? h("div", { class: "toolbar" },
         h("button", { class: "btn sm", onclick: () => move(i, 1) }, "Entrada"),
         h("button", { class: "btn sm", onclick: () => move(i, -1) }, "Saída"),
         h("button", { class: "btn sm", onclick: () => itemEditor(i) }, "Editar"),
         h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir item", `Excluir "${i.name}"?`, "Excluir", async () => {
           await api(`/api/v1/supplies/items/${i.id}`, { method: "DELETE" }); toast("Item excluído."); reload(); }, true) }, "Excluir")) : null) },
     ], items, "Nenhum item cadastrado. Cadastre toners e peças para acompanhar o estoque.")),
-    card("Últimas movimentações", null, table([
+    card("Últimas movimentações", exportMenu((f) => `/api/v1/supplies/export?kind=movements&fmt=${f}`), table([
       { t: "Quando", v: (m) => fmtDateTime.format(new Date(m.at)) },
       { t: "Item", v: (m) => m.item },
       { t: "Qtd.", r: true, v: (m) => h("strong", { class: m.quantity > 0 ? "pos" : "neg" }, `${m.quantity > 0 ? "+" : ""}${m.quantity} ${m.unit}`) },
@@ -842,17 +955,17 @@ async function viewAlerts() {
     h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity}` },
       h("div", { class: "alert-tag" }, SEV[x.severity]),
       h("div", {}, h("strong", {}, x.title), h("p", {}, x.detail), x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 8).map((l) => h("li", {}, l))) : null)))),
-    card("E-mail de alertas", isAdmin() ? h("div", { class: "toolbar" },
+    card("E-mail de alertas", can("gerir_alertas") ? h("div", { class: "toolbar" },
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
     h("p", {}, a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
       h("span", { class: "muted small" }, a.smtp_configured ? `Servidor ${a.smtp_host}. ` : "Defina BILHETADOR_SMTP_HOST no .env para enviar e-mails. ",
         `Limites de toner: atenção ≤ ${a.thresholds.warn}%, crítico ≤ ${a.thresholds.crit}%.`))),
-    card("Destinatários", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null, table([
+    card("Destinatários", can("gerir_alertas") ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null, table([
       { t: "E-mail", v: (r) => h("div", {}, h("strong", {}, r.email), h("div", { class: "muted small" }, r.name || "")) },
       { t: "Assuntos", v: (r) => r.topics.map((k) => TOPICS.find((t) => t[0] === k)?.[1] || k).join(", ") || "—" },
       { t: "Situação", v: (r) => pill(r.active ? "sev-ok" : "sev-desconhecido", r.active ? "Ativo" : "Pausado") },
-      { t: "", cls: "actions", v: (r) => (isAdmin() ? h("div", { class: "toolbar" },
+      { t: "", cls: "actions", v: (r) => (can("gerir_alertas") ? h("div", { class: "toolbar" },
         h("button", { class: "btn sm", onclick: () => recipientEditor(r) }, "Editar"),
         h("button", { class: "btn danger sm", onclick: () => confirmBox("Remover destinatário", `Remover ${r.email}?`, "Remover", async () => {
           await api(`/api/v1/alerts/recipients/${r.id}`, { method: "DELETE" }); toast("Removido."); reload(); }, true) }, "Remover")) : null) },
@@ -860,6 +973,88 @@ async function viewAlerts() {
   ];
   };
   return withFilters(defs, fs("alertas"), build);
+}
+
+/* ---------- acessos e permissões ---------- */
+async function viewAccess() {
+  const [meta, accounts, depts] = await Promise.all([api("/api/v1/access/meta"), api("/api/v1/access/accounts"), api("/api/v1/departments")]);
+  const permLabel = Object.fromEntries(meta.permissions.map((p) => [p.key, p.label]));
+  const roleOf = Object.fromEntries(meta.roles.map((r) => [r.key, r]));
+  const deptName = Object.fromEntries(depts.map((d) => [d.id, d.name]));
+  const reload = () => render();
+
+  const editor = (a) => {
+    openModal(a ? `Editar acesso de ${a.username}` : "Novo acesso ao painel", [
+      { name: "username", label: "Login", value: a?.username, required: true, max: 128, disabled: !!a, placeholder: "nome.sobrenome", hint: "Mesmo login do AD quando a autenticação for AD" },
+      { name: "display_name", label: "Nome", value: a?.display_name, max: 255 },
+      { name: "email", label: "E-mail", type: "email", value: a?.email, max: 255 },
+      { name: "auth", label: "Autenticação", type: "select", value: a?.auth || "ad", options: [["ad", "Active Directory (senha da rede)"], ["local", "Local (senha do painel)"]] },
+      ...(a ? [] : [{ name: "password", label: "Senha (só para login local)", type: "password", max: 128, hint: "Mínimo de 10 caracteres" }]),
+      { name: "role", label: "Perfil", type: "select", value: a?.role || "consulta", options: meta.roles.map((r) => [r.key, r.label]), hint: "Escolha Personalizado para marcar as permissões uma a uma" },
+      ...meta.permissions.map((p) => ({ name: `p_${p.key}`, label: p.label, type: "checkbox", value: (a ? a.permissions : roleOf.consulta.permissions).includes(p.key) })),
+      ...depts.map((d) => ({ name: `d_${d.id}`, label: `Setor: ${d.name}`, type: "checkbox", value: a?.department_ids.includes(d.id) })),
+      { name: "active", label: "Acesso ativo", type: "checkbox", value: a ? a.active : true },
+    ], { intro: "Setores marcados limitam o que a pessoa vê (usuários, impressões e cotas). Nenhum setor marcado = todos.",
+      onSubmit: async (v) => {
+        const body = { display_name: v.display_name, email: v.email, auth: v.auth, role: v.role, active: v.active,
+          permissions: meta.permissions.map((p) => p.key).filter((k) => v[`p_${k}`]),
+          department_ids: depts.map((d) => d.id).filter((id) => v[`d_${id}`]) };
+        if (!a) Object.assign(body, { username: v.username, password: v.password });
+        await api(a ? `/api/v1/access/accounts/${a.id}` : "/api/v1/access/accounts", { method: a ? "PATCH" : "POST", body });
+        toast("Acesso salvo."); reload();
+      } });
+    // Perfil pronto marca as permissões dele e trava as caixas; Personalizado libera
+    const dlg = [...document.querySelectorAll("dialog.modal")].pop();
+    const role = dlg.querySelector('select[name="role"]');
+    const sync = () => {
+      const preset = roleOf[role.value];
+      meta.permissions.forEach((p) => {
+        const box = dlg.querySelector(`input[name="p_${p.key}"]`);
+        if (role.value !== "personalizado") box.checked = preset.permissions.includes(p.key);
+        box.disabled = role.value !== "personalizado";
+      });
+    };
+    role.addEventListener("change", sync); sync();
+    const first = dlg.querySelector(`input[name="p_${meta.permissions[0].key}"]`)?.closest("label");
+    if (first) first.before(h("p", { class: "group-title" }, "Permissões"));
+    const firstDept = depts.length ? dlg.querySelector(`input[name="d_${depts[0].id}"]`)?.closest("label") : null;
+    if (firstDept) firstDept.before(h("p", { class: "group-title" }, "Escopo de setores"));
+  };
+  const setPassword = (a) => openModal(`Definir senha de ${a.username}`, [
+    { name: "password", label: "Nova senha", type: "password", required: true, max: 128, hint: "Mínimo de 10 caracteres. A conta passa a usar login local." },
+  ], { onSubmit: async (v) => { await api(`/api/v1/access/accounts/${a.id}/password`, { method: "POST", body: v }); toast("Senha definida."); reload(); } });
+
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Login, nome ou e-mail", wide: true },
+    { key: "role", label: "Perfil", type: "select", options: opt("Todos", meta.roles.map((r) => [r.key, r.label])) },
+    { key: "perm", label: "Com a permissão", type: "select", options: opt("Qualquer", meta.permissions.map((p) => [p.key, p.label])) },
+    { key: "auth", label: "Autenticação", type: "select", options: [["", "Todas"], ["ad", "Active Directory"], ["local", "Local"]] },
+    { key: "active", label: "Situação", type: "select", options: [["", "Ativos e desativados"], ["1", "Somente ativos"], ["0", "Somente desativados"]] },
+  ];
+  return withFilters(defs, fs("acessos"), (st) => {
+    const rows = accounts.filter((a) => has(`${a.username} ${a.display_name} ${a.email}`, st.q) && (!st.role || a.role === st.role)
+      && (!st.perm || a.permissions.includes(st.perm)) && (!st.auth || a.auth === st.auth) && (!st.active || a.active === (st.active === "1")));
+    return [
+      h("div", { class: "card note" }, h("strong", {}, "Como funciona o acesso. "),
+        "Quem tem conta aqui entra com as permissões definidas nela. Quem não tem conta, mas está nos grupos do AD configurados no servidor, continua entrando como Administrador ou Consulta. O administrador local do arquivo .env sempre tem acesso total."),
+      card(`Acessos ao painel (${int(rows.length)})`, h("div", { class: "toolbar" },
+        h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo acesso"),
+        exportMenu((f) => `/api/v1/access/accounts/export?fmt=${f}`, "Relatório de acessos")),
+      table([
+        { t: "Pessoa", v: (a) => h("div", {}, h("strong", {}, a.display_name || a.username), h("div", { class: "muted small" }, [a.username, a.email].filter(Boolean).join(" · "))) },
+        { t: "Perfil", v: (a) => h("div", {}, pill(a.role === "admin" ? "cor" : "neutral", roleOf[a.role]?.label || a.role), h("div", { class: "muted small" }, a.auth === "ad" ? "Login do AD" : "Login local")) },
+        { t: "Permissões", v: (a) => h("div", { class: "perm-list" }, a.permissions.length ? a.permissions.map((p) => h("span", { class: "chip", title: permLabel[p] }, permLabel[p])) : h("span", { class: "muted" }, "Nenhuma")) },
+        { t: "Setores", v: (a) => (a.department_ids.length ? a.department_ids.map((id) => deptName[id] || id).join(", ") : h("span", { class: "muted" }, "Todos")) },
+        { t: "Último login", v: (a) => (a.last_login_at ? fmtDateTime.format(new Date(a.last_login_at)) : "nunca") },
+        { t: "Situação", v: (a) => pill(a.active ? "online" : "neutral", a.active ? "Ativo" : "Desativado") },
+        { t: "", cls: "actions", v: (a) => h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", onclick: () => editor(a) }, "Editar"),
+          h("button", { class: "btn sm", onclick: () => setPassword(a) }, "Senha"),
+          h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir acesso", `Excluir o acesso de ${a.username}? A pessoa perde o acesso na hora.`, "Excluir",
+            async () => { await api(`/api/v1/access/accounts/${a.id}`, { method: "DELETE" }); toast("Acesso excluído."); reload(); }, true) }, "Excluir")) },
+      ], rows, "Nenhum acesso cadastrado com esses filtros.")),
+    ];
+  });
 }
 
 async function viewDepartments() {
@@ -882,11 +1077,12 @@ async function viewDepartments() {
     && (!st.quota || (st.quota === "with") === (d.monthly_page_quota != null)) && (!st.cc || (st.cc === "with") === !!d.cost_center)), editor, reload));
 }
 function deptsBody(depts, editor, reload) {
-  return card(`Setores (${int(depts.length)})`, isAdmin() ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo setor") : null, table([
+  return card(`Setores (${int(depts.length)})`, h("div", { class: "toolbar" }, can("gerir_setores") ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo setor") : null,
+    exportMenu((f) => `/api/v1/departments/export?fmt=${f}`)), table([
     { t: "Setor", v: (d) => h("strong", {}, d.name) },
     { t: "Centro de custo", v: (d) => d.cost_center || "—" },
     { t: "Cota mensal (pág.)", r: true, v: (d) => (d.monthly_page_quota ? int(d.monthly_page_quota) : h("span", { class: "muted" }, "sem cota")) },
-    { t: "", cls: "actions", v: (d) => (isAdmin() ? h("div", { class: "toolbar" },
+    { t: "", cls: "actions", v: (d) => (can("gerir_setores") ? h("div", { class: "toolbar" },
       h("button", { class: "btn sm", onclick: () => editor(d) }, "Editar"),
       h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir setor", `Excluir "${d.name}"? Os usuários ficam sem setor.`, "Excluir",
         async () => { await api(`/api/v1/departments/${d.id}`, { method: "DELETE" }); toast("Setor excluído."); reload(); }, true) }, "Excluir")) : null) },
@@ -900,7 +1096,7 @@ async function viewServers() {
     h("p", {}, h("strong", {}, `Chave do agente para ${r.name}`), " · copie agora, ela não será exibida novamente."),
     h("div", { class: "keybox" }, r.api_key)));
   if (state.pendingKey) { showKey(state.pendingKey); state.pendingKey = null; }
-  const form = isAdmin() ? h("form", { class: "toolbar", onsubmit: async (e) => {
+  const form = can("gerir_servidores") ? h("form", { class: "toolbar", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     try { const r = await api("/api/v1/servers", { method: "POST", body: { name: f.get("name"), description: f.get("description") || null } }); state.pendingKey = r; render(); }
@@ -918,12 +1114,12 @@ async function viewServers() {
   return filtered;
 }
 function serversTable(servers, form, keyArea, showKey) {
-  const root = card(`Servidores com agente (${int(servers.length)})`, form, table([
+  const root = card(`Servidores com agente (${int(servers.length)})`, h("div", { class: "toolbar" }, form, exportMenu((f) => `/api/v1/servers/export?fmt=${f}`)), table([
     { t: "Servidor", v: (x) => h("strong", {}, x.name) },
     { t: "Descrição", v: (x) => x.description || "—" },
     { t: "Agente", v: (x) => x.agent_version || "—" },
     { t: "Último contato", v: (x) => (x.last_seen_at ? fmtDateTime.format(new Date(x.last_seen_at)) : "nunca") },
-    { t: "", v: (x) => (isAdmin() ? h("button", { class: "btn sm", onclick: async () => {
+    { t: "", v: (x) => (can("gerir_servidores") ? h("button", { class: "btn sm", onclick: async () => {
       try { showKey(await api(`/api/v1/servers/${x.id}/rotate-key`, { method: "POST" })); } catch (err) { toast(err.message, true); }
     } }, "Gerar nova chave") : null) },
   ], servers, "Nenhum servidor encontrado."), keyArea);
@@ -935,7 +1131,7 @@ async function viewAudit() {
   const defs = [
     { key: "q", label: "Detalhe contém", placeholder: "Texto do detalhe", wide: true },
     { key: "actor", label: "Quem", placeholder: "login do administrador" },
-    { key: "action", label: "Ação", type: "select", options: opt("Todas", actions.map((a) => [a, a])) },
+    { key: "action", label: "Ação", type: "select", options: opt("Todas", actions.map((a) => [a.key, a.label])) },
     { key: "start", label: "De", type: "date" },
     { key: "end", label: "Até", type: "date" },
     { key: "limit", label: "Quantidade", type: "select", sort: true, options: [["100", "100 eventos"], ["300", "300 eventos"], ["1000", "1000 eventos"]] },
@@ -944,9 +1140,17 @@ async function viewAudit() {
   st.limit ||= "100";
   return withFilters(defs, st, async () => {
     const rows = await api(`/api/v1/audit?${new URLSearchParams(clean({ q: st.q, actor: st.actor, action: st.action, start: st.start, end: st.end, limit: st.limit }))}`);
-    return card(`Eventos (${int(rows.length)})`, null, table([
+    const params = (f) => new URLSearchParams(clean({ q: st.q, actor: st.actor, action: st.action, start: st.start, end: st.end, fmt: f }));
+    return card(`Eventos (${int(rows.length)})`, h("div", { class: "toolbar" },
+      h("button", { class: "btn primary sm", onclick: () => download(`/api/v1/audit/export?${params("pdf")}`) }, "Relatório PDF"),
+      h("button", { class: "btn sm", onclick: () => download(`/api/v1/audit/export?${params("xlsx")}`) }, "Excel"),
+      h("button", { class: "btn sm", onclick: () => download(`/api/v1/audit/export?${params("csv")}`) }, "CSV")),
+    h("p", { class: "muted small" }, "Os relatórios incluem todos os eventos do filtro (não só os exibidos), um resumo por ação e o hash do conteúdo no rodapé do PDF."),
+    table([
       { t: "Quando", v: (r) => fmtDateTime.format(new Date(r.at)) },
-      { t: "Quem", v: (r) => r.actor }, { t: "Ação", v: (r) => r.action }, { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
+      { t: "Quem", v: (r) => h("strong", {}, r.actor) },
+      { t: "Ação", v: (r) => pill(r.action === "login_falhou" ? "excedida" : r.action.endsWith("excluido") ? "alerta" : "neutral", r.label || r.action) },
+      { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
     ], rows, "Nenhum evento com esses filtros."));
   });
 }

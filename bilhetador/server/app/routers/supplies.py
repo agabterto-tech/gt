@@ -8,7 +8,8 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Printer, PrinterSupply, PrintServer, SupplyItem, SupplyMovement
 from app.schemas import MovementIn, SupplyItemIn, SupplyItemOut, SupplyItemUpdate
-from app.security import Principal, audit, current_principal, require_admin
+from app.security import Principal, audit, current_principal, require
+from app.services.exporter import Col, export
 
 router = APIRouter(prefix="/api/v1/supplies", tags=["insumos"])
 
@@ -55,7 +56,7 @@ def list_items(db: Session = Depends(get_db), _: Principal = Depends(current_pri
 
 
 @router.post("/items", status_code=201)
-def create_item(body: SupplyItemIn, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
+def create_item(body: SupplyItemIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_insumos"))) -> dict:
     item = SupplyItem(**body.model_dump(exclude={"quantity"}), quantity=0)
     db.add(item)
     try:
@@ -73,7 +74,7 @@ def create_item(body: SupplyItemIn, db: Session = Depends(get_db), admin: Princi
 
 @router.patch("/items/{item_id}")
 def update_item(item_id: int, body: SupplyItemUpdate, db: Session = Depends(get_db),
-                admin: Principal = Depends(require_admin)) -> dict:
+                admin: Principal = Depends(require("gerir_insumos"))) -> dict:
     item = _item(db, item_id)
     changes = body.model_dump(exclude_unset=True)
     for field, value in changes.items():
@@ -91,7 +92,7 @@ def update_item(item_id: int, body: SupplyItemUpdate, db: Session = Depends(get_
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(item_id: int, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)):
+def delete_item(item_id: int, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_insumos"))):
     item = _item(db, item_id)
     if db.scalar(select(func.count()).select_from(SupplyMovement).where(SupplyMovement.item_id == item_id)):
         raise HTTPException(status.HTTP_409_CONFLICT, "O item tem movimentações. Desative-o em vez de excluir.")
@@ -102,7 +103,7 @@ def delete_item(item_id: int, db: Session = Depends(get_db), admin: Principal = 
 
 @router.post("/items/{item_id}/movements", status_code=201)
 def add_movement(item_id: int, body: MovementIn, db: Session = Depends(get_db),
-                 admin: Principal = Depends(require_admin)) -> dict:
+                 admin: Principal = Depends(require("gerir_insumos"))) -> dict:
     item = _item(db, item_id)
     if body.quantity == 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Informe uma quantidade diferente de zero")
@@ -129,3 +130,31 @@ def movements(item_id: int | None = None, limit: int = Query(100, ge=1, le=500),
         stmt = stmt.where(SupplyMovement.item_id == item_id)
     return [{"id": m.id, "at": m.at, "item": iname, "unit": unit, "quantity": m.quantity, "printer": pname,
              "comment": m.comment, "actor": m.actor} for m, iname, unit, pname in db.execute(stmt)]
+
+
+@router.get("/export")
+def export_supplies(kind: str = Query("levels", pattern="^(levels|items|movements)$"),
+                    fmt: str = Query("xlsx", pattern="^(csv|xlsx|pdf)$"), db: Session = Depends(get_db),
+                    who: Principal = Depends(current_principal)):
+    sev = {"critico": "Crítico", "atencao": "Atenção", "ok": "Normal", "desconhecido": "Sem leitura"}
+    if kind == "levels":
+        rows = [[r["printer"], r["location"], r["server"], r["name"], r["kind"], r["color"], r["level_pct"],
+                 sev[r["severity"]], r["updated_at"]] for r in levels(db, who)]
+        cols = [Col("Impressora", width=1.4), Col("Local", width=1.3), Col("Servidor"), Col("Insumo", width=1.4),
+                Col("Tipo", width=0.8), Col("Cor", width=0.7), Col("Nível %", "int", 0.7), Col("Situação", width=0.8),
+                Col("Leitura", "datetime", 1.2)]
+        title = "Níveis de insumos nas impressoras"
+    elif kind == "items":
+        rows = [[i["name"], i["kind"], i["compatible_models"], i["quantity"], i["min_quantity"], i["unit"],
+                 i["unit_cost"], sev[i["severity"]], "Sim" if i["active"] else "Não"] for i in list_items(db, who)]
+        cols = [Col("Item", width=1.6), Col("Tipo", width=0.8), Col("Modelos compatíveis", width=1.8), Col("Saldo", "int"),
+                Col("Mínimo", "int"), Col("Unid.", width=0.5), Col("Custo unit.", "money"), Col("Situação"),
+                Col("Ativo", width=0.5)]
+        title = "Estoque de insumos"
+    else:
+        rows = [[m["at"], m["item"], m["quantity"], m["unit"], m["printer"], m["comment"], m["actor"]]
+                for m in movements(None, 500, db, who)]
+        cols = [Col("Quando", "datetime", 1.2), Col("Item", width=1.6), Col("Qtd.", "int", 0.6), Col("Unid.", width=0.5),
+                Col("Impressora", width=1.2), Col("Observação", width=2), Col("Por")]
+        title = "Movimentações de estoque"
+    return export(fmt, filename=f"insumos-{kind}", title=title, cols=cols, rows=rows, author=who.username)

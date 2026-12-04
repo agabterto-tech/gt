@@ -13,11 +13,45 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import AuditLog, PrintServer
+from app.models import AuditLog, PanelAccount, PrintServer
 
 SESSION_COOKIE = "bilhetador_session"
 JWT_ALG = "HS256"
-Role = Literal["admin", "viewer"]
+Role = Literal["admin", "gestor", "operador", "consulta", "personalizado"]
+
+# Permissões do painel. A chave é gravada no banco; o texto aparece na tela de acessos.
+PERMISSIONS: dict[str, str] = {
+    "ver_relatorios": "Ver painel, extrato, relatórios e cotas",
+    "ver_documentos": "Ver o nome dos documentos impressos",
+    "gerir_usuarios": "Criar, editar e importar usuários e cotas",
+    "gerir_saldo": "Lançar créditos e débitos de saldo",
+    "lancar_impressoes": "Lançar impressões manuais (copiadoras, avulsas)",
+    "gerir_impressoras": "Cadastrar impressoras e tarifas",
+    "gerir_setores": "Cadastrar setores e centros de custo",
+    "gerir_insumos": "Gerir insumos e estoque",
+    "gerir_alertas": "Gerir alertas e destinatários de e-mail",
+    "gerir_servidores": "Cadastrar servidores e chaves de agente",
+    "ver_auditoria": "Ver a auditoria",
+    "gerir_acessos": "Gerir acessos ao painel e permissões",
+}
+ROLE_PRESETS: dict[str, tuple[str, frozenset[str]]] = {
+    "admin": ("Administrador", frozenset(PERMISSIONS)),
+    "gestor": ("Gestor de setor", frozenset({"ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo"})),
+    "operador": ("Operador de impressão", frozenset({"ver_relatorios", "gerir_impressoras", "gerir_insumos",
+                                                     "gerir_alertas", "lancar_impressoes"})),
+    "consulta": ("Consulta", frozenset({"ver_relatorios"})),
+    "personalizado": ("Personalizado", frozenset()),
+}
+
+
+def account_permissions(acct: PanelAccount) -> frozenset[str]:
+    if acct.role in ROLE_PRESETS and acct.role != "personalizado":
+        return ROLE_PRESETS[acct.role][1]
+    return frozenset(p for p in acct.permissions.split(",") if p in PERMISSIONS)
+
+
+def account_departments(acct: PanelAccount) -> tuple[int, ...]:
+    return tuple(int(x) for x in acct.department_ids.split(",") if x.strip().isdigit())
 
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
@@ -68,7 +102,23 @@ def get_agent_server(
 class Principal:
     username: str
     display_name: str
-    role: Role
+    role: str
+    permissions: frozenset[str] = frozenset(PERMISSIONS)
+    departments: tuple[int, ...] = ()   # vazio = todos os setores
+    kind: str = "env"                   # env (admin do .env) | acct (conta do painel) | group (grupo do AD)
+
+    def can(self, perm: str) -> bool:
+        return perm in self.permissions
+
+
+def principal_from_account(acct: PanelAccount) -> Principal:
+    return Principal(acct.username, acct.display_name or acct.username, acct.role,
+                     account_permissions(acct), account_departments(acct), "acct")
+
+
+def principal_from_group(username: str, display: str, role: str) -> Principal:
+    preset = "admin" if role == "admin" else "consulta"
+    return Principal(username, display, preset, ROLE_PRESETS[preset][1], (), "group")
 
 
 def issue_token(principal: Principal) -> str:
@@ -78,13 +128,14 @@ def issue_token(principal: Principal) -> str:
         "sub": principal.username,
         "name": principal.display_name,
         "role": principal.role,
+        "kind": principal.kind,
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_ttl_minutes),
     }
     return jwt.encode(payload, settings.secret_key.get_secret_value(), algorithm=JWT_ALG)
 
 
-def current_principal(request: Request) -> Principal:
+def current_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Não autenticado")
@@ -92,13 +143,29 @@ def current_principal(request: Request) -> Principal:
         data = jwt.decode(token, get_settings().secret_key.get_secret_value(), algorithms=[JWT_ALG])
     except jwt.PyJWTError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sessão inválida ou expirada") from None
-    return Principal(username=data["sub"], display_name=data.get("name", data["sub"]), role=data["role"])
+    kind = data.get("kind", "env" if data.get("role") == "admin" else "group")
+    if kind == "acct":
+        # Permissões lidas do banco a cada requisição: revogar ou desativar vale na hora
+        acct = db.scalar(select(PanelAccount).where(PanelAccount.username == data["sub"]))
+        if acct is None or not acct.active:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Acesso desativado")
+        return principal_from_account(acct)
+    if kind == "group":
+        return principal_from_group(data["sub"], data.get("name", data["sub"]), data.get("role", "consulta"))
+    return Principal(username=data["sub"], display_name=data.get("name", data["sub"]), role="admin")
 
 
-def require_admin(principal: Principal = Depends(current_principal)) -> Principal:
-    if principal.role != "admin":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Requer perfil administrador")
-    return principal
+def require(*perms: str):
+    """Dependência: exige todas as permissões informadas."""
+    def check(principal: Principal = Depends(current_principal)) -> Principal:
+        missing = [p for p in perms if not principal.can(p)]
+        if missing:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão: " + ", ".join(PERMISSIONS[p] for p in missing))
+        return principal
+    return check
+
+
+require_admin = require("gerir_acessos")
 
 
 def audit(db: Session, actor: Principal | str, action: str, detail: str | None = None) -> None:

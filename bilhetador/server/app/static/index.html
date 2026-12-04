@@ -42,10 +42,10 @@
         <div><strong>Bilhetador</strong><span>Gestão de impressão</span></div>
       </div>
       <nav id="nav">
-        <a href="#painel" data-view="painel">Painel</a>
-        <a href="#extrato" data-view="extrato">Extrato de impressões</a>
-        <a href="#relatorios" data-view="relatorios">Relatórios</a>
-        <a href="#cotas" data-view="cotas">Cotas</a>
+        <a href="#painel" data-view="painel" data-perm="ver_relatorios">Painel</a>
+        <a href="#extrato" data-view="extrato" data-perm="ver_relatorios">Extrato de impressões</a>
+        <a href="#relatorios" data-view="relatorios" data-perm="ver_relatorios">Relatórios</a>
+        <a href="#cotas" data-view="cotas" data-perm="ver_relatorios">Cotas</a>
         <a href="#insumos" data-view="insumos">Insumos</a>
         <a href="#alertas" data-view="alertas">Alertas<b class="nav-badge" id="badge-alerts" hidden></b></a>
         <span class="nav-label">Cadastros</span>
@@ -53,7 +53,9 @@
         <a href="#usuarios" data-view="usuarios">Usuários</a>
         <a href="#setores" data-view="setores">Setores</a>
         <a href="#servidores" data-view="servidores">Servidores</a>
-        <a href="#auditoria" data-view="auditoria" data-admin>Auditoria</a>
+        <span class="nav-label" data-perm="ver_auditoria gerir_acessos">Segurança</span>
+        <a href="#auditoria" data-view="auditoria" data-perm="ver_auditoria">Auditoria</a>
+        <a href="#acessos" data-view="acessos" data-perm="gerir_acessos">Acessos e permissões</a>
       </nav>
       <div class="me">
         <div class="avatar" id="me-avatar"></div>

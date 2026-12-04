@@ -1,0 +1,241 @@
+"""Exportação de tabelas em CSV, Excel (.xlsx) e PDF com a identidade visual do painel."""
+import csv
+import hashlib
+import io
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+
+from fastapi import HTTPException
+from fastapi.responses import Response, StreamingResponse
+
+from app.services.periods import tz
+
+FORMATS = ("csv", "xlsx", "pdf")
+PDF_MAX_ROWS = 5000            # PDF é para leitura e arquivo; volumes maiores vão para Excel/CSV
+VERDE = (0, 153, 93)
+VERDE_ESCURO = (10, 95, 85)
+CINZA = (107, 127, 122)
+
+
+@dataclass
+class Col:
+    title: str
+    kind: str = "text"      # text | int | money | pct | datetime | date
+    width: float = 1.0      # peso relativo no PDF
+
+
+def _neutralize(value):
+    """Evita injeção de fórmulas em planilhas (CSV injection)."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _fmt(value, kind: str) -> str:
+    if value is None or value == "":
+        return ""
+    if kind == "money":
+        return f"R$ {Decimal(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    if kind == "int":
+        return f"{int(value):,}".replace(",", ".")
+    if kind == "pct":
+        return f"{float(value):.1f}%".replace(".", ",")
+    if kind == "datetime" and isinstance(value, datetime):
+        return value.astimezone(tz()).strftime("%d/%m/%Y %H:%M:%S")
+    if kind == "date" and isinstance(value, date):
+        return value.strftime("%d/%m/%Y")
+    if isinstance(value, bool):
+        return "Sim" if value else "Não"
+    return str(value)
+
+
+def _latin(text: str) -> str:
+    """Fontes padrão do PDF cobrem latin-1 (acentos do português); troca o resto."""
+    text = text.replace("—", "-").replace("–", "-").replace("…", "...").replace("•", "-")
+    text = text.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def check_format(fmt: str) -> str:
+    if fmt not in FORMATS:
+        raise HTTPException(422, f"Formato inválido. Use: {', '.join(FORMATS)}")
+    return fmt
+
+
+def export(fmt: str, *, filename: str, title: str, cols: Sequence[Col], rows: Iterable[Sequence],
+           filters: dict[str, str] | None = None, author: str = "", summary: list[tuple[str, str]] | None = None):
+    """Gera o arquivo no formato pedido. `filename` sem extensão."""
+    check_format(fmt)
+    if fmt == "csv":
+        return _csv(filename, cols, rows)
+    if fmt == "xlsx":
+        return _xlsx(filename, title, cols, rows, filters or {}, author, summary or [])
+    return _pdf(filename, title, cols, rows, filters or {}, author, summary or [])
+
+
+def _csv(filename: str, cols: Sequence[Col], rows: Iterable[Sequence]) -> StreamingResponse:
+    def gen():
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")  # ; abre direto no Excel pt-BR
+        buf.write("﻿")
+        writer.writerow([c.title for c in cols])
+        for row in rows:
+            out = []
+            for v, c in zip(row, cols, strict=False):
+                if c.kind == "money" and v is not None:
+                    v = f"{Decimal(v):.2f}".replace(".", ",")
+                elif isinstance(v, datetime):
+                    v = _fmt(v, "datetime")
+                elif isinstance(v, bool):
+                    v = "Sim" if v else "Não"
+                out.append("" if v is None else _neutralize(v))
+            writer.writerow(out)
+            if buf.tell() > 64_000:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+
+    return StreamingResponse(gen(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}.csv"'})
+
+
+def _now_text() -> str:
+    return datetime.now(tz()).strftime("%d/%m/%Y %H:%M")
+
+
+def _xlsx(filename, title, cols, rows, filters, author, summary) -> Response:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook(write_only=False)
+    ws = wb.active
+    ws.title = (title[:28] or "Relatório").replace("/", "-")
+    ws.append([title])
+    ws["A1"].font = Font(bold=True, size=14, color="0A5F55")
+    ws.append([f"Gerado em {_now_text()}" + (f" por {author}" if author else "")])
+    ws["A2"].font = Font(italic=True, color="6B7F7A")
+    for k, v in filters.items():
+        ws.append([f"{k}: {v}"])
+    for k, v in summary:
+        ws.append([f"{k}: {v}"])
+    ws.append([])
+    header_row = ws.max_row + 1
+    ws.append([c.title for c in cols])
+    fill = PatternFill("solid", fgColor="00995D")
+    for cell in ws[header_row]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = fill
+        cell.alignment = Alignment(vertical="center")
+    widths = [len(c.title) for c in cols]
+    count = 0
+    for row in rows:
+        out = []
+        for i, (v, c) in enumerate(zip(row, cols, strict=False)):
+            if isinstance(v, datetime):
+                v = v.astimezone(tz()).replace(tzinfo=None)
+            elif isinstance(v, Decimal):
+                v = float(v)
+            elif isinstance(v, str):
+                v = _neutralize(v)
+            out.append(v)
+            widths[i] = min(60, max(widths[i], len(_fmt(v, c.kind)) if v is not None else 0))
+        ws.append(out)
+        count += 1
+        r = ws.max_row
+        for i, c in enumerate(cols, start=1):
+            cell = ws.cell(row=r, column=i)
+            if c.kind == "money":
+                cell.number_format = 'R$ #,##0.00'
+            elif c.kind == "int":
+                cell.number_format = "#,##0"
+            elif c.kind == "datetime":
+                cell.number_format = "dd/mm/yyyy hh:mm:ss"
+            elif c.kind == "date":
+                cell.number_format = "dd/mm/yyyy"
+            elif c.kind == "pct":
+                cell.number_format = '0.0"%"'
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = max(10, w + 2)
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
+    if count:
+        ws.auto_filter.ref = f"A{header_row}:{get_column_letter(len(cols))}{ws.max_row}"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'})
+
+
+def _pdf(filename, title, cols, rows, filters, author, summary) -> Response:
+    from fpdf import FPDF, FontFace
+
+    body = []
+    truncated = False
+    for i, row in enumerate(rows):
+        if i >= PDF_MAX_ROWS:
+            truncated = True
+            break
+        body.append([_latin(_fmt(v, c.kind)) for v, c in zip(row, cols, strict=False)])
+    digest = hashlib.sha256("\n".join("\t".join(r) for r in body).encode("latin-1", "replace")).hexdigest()
+    generated = _now_text()
+
+    class Doc(FPDF):
+        def header(self):
+            self.set_fill_color(*VERDE)
+            self.rect(0, 0, self.w, 3, "F")
+            self.set_y(8)
+            self.set_font("Helvetica", "B", 14)
+            self.set_text_color(*VERDE_ESCURO)
+            self.cell(0, 7, _latin(title), new_x="LMARGIN", new_y="NEXT")
+            self.set_font("Helvetica", "", 8)
+            self.set_text_color(*CINZA)
+            self.cell(0, 5, _latin(f"Bilhetador - gerado em {generated}" + (f" por {author}" if author else "")),
+                      new_x="LMARGIN", new_y="NEXT")
+            self.ln(2)
+
+        def footer(self):
+            self.set_y(-12)
+            self.set_font("Helvetica", "", 7)
+            self.set_text_color(*CINZA)
+            self.cell(0, 5, _latin(f"SHA-256 do conteúdo: {digest[:32]}..."), align="L")
+            self.cell(0, 5, f"Página {self.page_no()}/{{nb}}", align="R")
+
+    landscape = len(cols) > 5
+    pdf = Doc(orientation="L" if landscape else "P", unit="mm", format="A4")
+    pdf.set_auto_page_break(True, margin=16)
+    pdf.set_margins(10, 10, 10)
+    pdf.alias_nb_pages()
+    pdf.add_page()
+    pdf.set_text_color(40, 60, 56)
+    meta = [*filters.items(), *summary, ("Registros", f"{len(body)}" + (f" (limitado a {PDF_MAX_ROWS}; use Excel para tudo)" if truncated else ""))]
+    pdf.set_font("Helvetica", "", 8)
+    for k, v in meta:
+        pdf.set_font("Helvetica", "B", 8)
+        pdf.cell(pdf.get_string_width(_latin(f"{k}: ")) + 1, 4.5, _latin(f"{k}: "))
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(0, 4.5, _latin(str(v)), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+    total_w = pdf.w - 20
+    weights = sum(c.width for c in cols)
+    col_widths = [total_w * c.width / weights for c in cols]
+    aligns = ["RIGHT" if c.kind in ("int", "money", "pct") else "LEFT" for c in cols]
+    pdf.set_font("Helvetica", "", 7.5)
+    with pdf.table(col_widths=col_widths, text_align=aligns, line_height=4.2, borders_layout="HORIZONTAL_LINES",
+                   cell_fill_color=(244, 247, 246), cell_fill_mode="ROWS", headings_style=FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=VERDE), repeat_headings=1,
+                   first_row_as_headings=True) as table:
+        head = table.row()
+        for c in cols:
+            head.cell(_latin(c.title))
+        for r in body:
+            row = table.row()
+            for v in r:
+                row.cell(v)
+    if not body:
+        pdf.ln(4)
+        pdf.cell(0, 6, "Nenhum registro com os filtros informados.")
+    data = bytes(pdf.output())
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})

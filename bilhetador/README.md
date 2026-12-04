@@ -121,3 +121,11 @@ A documentação interativa da API fica em `/api/docs`.
 Todas as telas têm barra de filtros (no celular ela abre pelo botão **Filtros**; **Limpar filtros** zera tudo).
 Painel, Extrato e Relatórios compartilham os mesmos filtros: setor, servidor, impressora, cor, frente e verso, faixa de páginas, nome do documento e estação. O Extrato ainda busca por usuário/impressora/documento e ordena por data, páginas ou custo; a exportação CSV respeita os filtros ativos.
 Usuários filtram também por restrição, origem, cota (inclui "perto da cota") e páginas no mês. Cotas, Impressoras, Setores, Servidores, Insumos e Alertas filtram por texto e situação; Auditoria por detalhe, autor, ação e datas.
+
+## Acessos, permissões e relatórios
+
+- **Acessos e permissões** (menu Segurança): cadastre quem entra no painel, com login do AD ou senha local, perfil pronto (Administrador, Gestor de setor, Operador de impressão, Consulta) ou permissões marcadas uma a uma, e escopo de setores. Um gestor com escopo só vê usuários, impressões e cotas dos setores dele. Permissões valem na hora: desativar a conta encerra a sessão.
+- Sem conta cadastrada, quem está nos grupos do AD configurados continua entrando (Administrador ou Consulta). O administrador local do `.env` sempre tem acesso total.
+- **Detalhe da impressão**: clique em qualquer linha do extrato (ou do histórico do usuário) para ver todos os dados do trabalho e filtrar por usuário, impressora ou estação.
+- **Adicionar**: impressoras/copiadoras sem agente (*Impressoras > Nova impressora*) e impressões manuais (*Extrato > Lançar impressão*), ambas auditadas.
+- **Exportação em PDF, Excel (.xlsx) e CSV** em extrato, relatórios (setor, usuário, impressora, servidor, estação, dia e mês), cotas, usuários, impressoras, setores, servidores, insumos, auditoria e acessos. Os arquivos levam os filtros aplicados, quem gerou e quando; o PDF traz o hash SHA-256 do conteúdo no rodapé. Exportar auditoria ou acessos também fica registrado na auditoria.

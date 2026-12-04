@@ -2,14 +2,20 @@
 import time
 from collections import defaultdict, deque
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
+from app.models import PanelAccount
 from app.schemas import LoginRequest, Me
-from app.security import SESSION_COOKIE, Principal, audit, current_principal, issue_token, verify_password
+from app.security import (SESSION_COOKIE, Principal, audit, current_principal, issue_token, principal_from_account,
+                          verify_password)
 from app.services import ad
+from app.services.ingest import normalize_username
 
 router = APIRouter(prefix="/api/v1/auth", tags=["autenticação"])
 
@@ -36,13 +42,34 @@ def _local_admin(username: str, password: str) -> Principal | None:
     return None
 
 
+def _account_login(db: Session, username: str, password: str) -> Principal | None:
+    """Conta cadastrada em Acessos tem prioridade; sem conta, vale o grupo do AD."""
+    settings = get_settings()
+    acct = db.scalar(select(PanelAccount).where(PanelAccount.username == normalize_username(username)))
+    if acct is None:
+        return ad.authenticate(settings, username, password)
+    if not acct.active:
+        return None
+    if acct.auth == "local":
+        ok = bool(acct.password_hash) and verify_password(password, acct.password_hash)
+    else:
+        ok = ad.verify_credentials(settings, username, password) is not None
+    if not ok:
+        return None
+    acct.last_login_at = datetime.now(UTC)
+    return principal_from_account(acct)
+
+
+def _me(p: Principal) -> Me:
+    return Me(username=p.username, display_name=p.display_name, role=p.role,
+              permissions=sorted(p.permissions), departments=list(p.departments))
+
+
 @router.post("/login", response_model=Me)
 def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> Me:
     client = request.client.host if request.client else "?"
     _throttle(f"{client}|{body.username.lower()}")
-    principal = _local_admin(body.username, body.password) or ad.authenticate(
-        get_settings(), body.username, body.password
-    )
+    principal = _local_admin(body.username, body.password) or _account_login(db, body.username, body.password)
     if principal is None:
         audit(db, body.username[:128], "login_falhou", f"ip={client}")
         db.commit()
@@ -53,7 +80,7 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         SESSION_COOKIE, issue_token(principal), httponly=True, samesite="strict",
         secure=get_settings().cookie_secure, max_age=get_settings().jwt_ttl_minutes * 60, path="/",
     )
-    return Me(username=principal.username, display_name=principal.display_name, role=principal.role)
+    return _me(principal)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -63,4 +90,4 @@ def logout(response: Response) -> None:
 
 @router.get("/me", response_model=Me)
 def me(principal: Principal = Depends(current_principal)) -> Me:
-    return Me(username=principal.username, display_name=principal.display_name, role=principal.role)
+    return _me(principal)
