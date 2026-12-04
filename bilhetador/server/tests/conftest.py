@@ -7,6 +7,7 @@ _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 os.environ["BILHETADOR_DATABASE_URL"] = f"sqlite:///{_db.name}"
 os.environ["BILHETADOR_SECRET_KEY"] = "test-secret-key-with-enough-length-0123456789"
 os.environ["BILHETADOR_COOKIE_SECURE"] = "false"
+os.environ["BILHETADOR_ALERTS_ENABLED"] = "false"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

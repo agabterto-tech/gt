@@ -44,6 +44,23 @@ class Settings(BaseSettings):
     quota_warning_pct: int = 80
     max_batch_size: int = 500
 
+    # E-mail de alertas (SMTP). Sem SMTP_HOST os alertas aparecem só no painel.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_security: str = "starttls"  # starttls | ssl | none
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str = "Bilhetador <bilhetador@localhost>"
+    public_url: str | None = None  # link usado nos e-mails, ex.: https://bilhetador.empresa.local
+
+    # Alertas
+    alerts_enabled: bool = True
+    alerts_interval_minutes: int = 5
+    alerts_reminder_hours: int = 24  # repete o e-mail de um alerta que continua ativo
+    alert_supply_warn_pct: int = 15
+    alert_supply_crit_pct: int = 5
+    alert_agent_silence_minutes: int = 15
+
 
 @lru_cache
 def get_settings() -> Settings:

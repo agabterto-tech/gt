@@ -108,3 +108,10 @@ A documentação interativa da API fica em `/api/docs`.
 - Identidade visual: as cores seguem a paleta institucional Unimed. O arquivo
   `server/app/static/logo.svg` é um ícone provisório. Substitua pelo logotipo oficial fornecido pelo
   Marketing, e a fonte *Unimed Sans* é usada automaticamente se estiver instalada nas estações.
+
+## Usuários, insumos e alertas
+
+- **Usuários**: criação e edição manual, importação CSV, ações em massa (cota, setor, crédito, ativar/desativar, restrição), saldo com lançamentos e histórico por usuário.
+- **Insumos**: níveis de toner/cilindro/fusor por impressora (lidos por SNMP pelo agente 1.2, **recurso experimental, ainda não validado em campo**) e estoque do almoxarifado com entradas, saídas e mínimo.
+- **Alertas**: painel colorido (crítico em vermelho, atenção em laranja) e e-mail HTML com as mesmas cores. Configure `BILHETADOR_SMTP_*` no `.env`; cadastre destinatários e assuntos em *Alertas*. Cada alerta é enviado ao surgir ou agravar e repetido a cada 24 h enquanto persistir.
+- No agente: `Install-Agent.ps1 -SnmpCommunity <comunidade>` ou `-NoSnmp`. Reinstale o agente nos servidores para ativar a leitura de toner.

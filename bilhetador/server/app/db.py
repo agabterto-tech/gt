@@ -44,6 +44,10 @@ def get_db() -> Iterator[Session]:
 
 # Colunas adicionadas após a 1ª versão: create_all não altera tabelas existentes.
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "users": {
+        "id_number": "VARCHAR(64)", "notes": "VARCHAR(512)", "restricted": "BOOLEAN DEFAULT FALSE",
+        "balance_since": "TIMESTAMP WITH TIME ZONE", "created_at": "TIMESTAMP WITH TIME ZONE",
+    },
     "printers": {
         "driver": "VARCHAR(255)", "port_name": "VARCHAR(255)", "host_address": "VARCHAR(255)",
         "share_name": "VARCHAR(255)", "shared": "BOOLEAN", "comment": "VARCHAR(255)",

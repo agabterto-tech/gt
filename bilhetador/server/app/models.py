@@ -61,10 +61,28 @@ class User(Base):
     department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"))
     monthly_page_quota: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    source: Mapped[str] = mapped_column(String(16), default="auto")  # auto | ad
+    source: Mapped[str] = mapped_column(String(16), default="auto")  # auto | ad | manual
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    id_number: Mapped[str | None] = mapped_column(String(64))  # matrícula / cartão
+    notes: Mapped[str | None] = mapped_column(String(512))
+    restricted: Mapped[bool] = mapped_column(Boolean, default=False)  # sem saldo, não imprime (fase 2)
+    balance_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     department: Mapped[Department | None] = relationship()
+
+
+class BalanceTransaction(Base):
+    """Razão de créditos do usuário. Saldo = soma dos lançamentos - custo das impressões desde balance_since."""
+
+    __tablename__ = "balance_transactions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    comment: Mapped[str | None] = mapped_column(String(255))
+    actor: Mapped[str] = mapped_column(String(128))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Printer(Base):
@@ -144,3 +162,75 @@ class AuditLog(Base):
     actor: Mapped[str] = mapped_column(String(128))
     action: Mapped[str] = mapped_column(String(64))
     detail: Mapped[str | None] = mapped_column(String(1024))
+
+
+class PrinterSupply(Base):
+    """Nível de um insumo dentro da impressora (toner, cilindro, fusor...), lido por SNMP pelo agente."""
+
+    __tablename__ = "printer_supplies"
+    __table_args__ = (UniqueConstraint("printer_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    printer_id: Mapped[int] = mapped_column(ForeignKey("printers.id"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(32), default="outro")  # toner|cilindro|fusor|residuo|tinta|outro
+    color: Mapped[str | None] = mapped_column(String(16))  # preto|ciano|magenta|amarelo
+    level_pct: Mapped[int | None] = mapped_column(Integer)  # None = desconhecido
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    printer: Mapped[Printer] = relationship()
+
+
+class SupplyItem(Base):
+    """Item do estoque de insumos (ex.: Toner HP 26A, papel A4)."""
+
+    __tablename__ = "supply_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    kind: Mapped[str] = mapped_column(String(32), default="toner")  # toner|cilindro|fusor|papel|outro
+    compatible_models: Mapped[str | None] = mapped_column(String(255))
+    unit: Mapped[str] = mapped_column(String(16), default="un")
+    quantity: Mapped[int] = mapped_column(Integer, default=0)
+    min_quantity: Mapped[int] = mapped_column(Integer, default=0)
+    unit_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SupplyMovement(Base):
+    """Entrada (+) ou saída (-) de estoque; saída pode registrar a impressora que recebeu a troca."""
+
+    __tablename__ = "supply_movements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("supply_items.id"), index=True)
+    quantity: Mapped[int] = mapped_column(Integer)
+    printer_id: Mapped[int | None] = mapped_column(ForeignKey("printers.id"))
+    comment: Mapped[str | None] = mapped_column(String(255))
+    actor: Mapped[str] = mapped_column(String(128))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    item: Mapped[SupplyItem] = relationship()
+    printer: Mapped[Printer | None] = relationship()
+
+
+class AlertRecipient(Base):
+    __tablename__ = "alert_recipients"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True)
+    name: Mapped[str | None] = mapped_column(String(128))
+    topics: Mapped[str] = mapped_column(String(128), default="insumos,estoque,cotas,servidores,impressoras")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class AlertState(Base):
+    """Estado de cada alerta ativo, para não reenviar e-mail a cada verificação."""
+
+    __tablename__ = "alert_state"
+
+    key: Mapped[str] = mapped_column(String(190), primary_key=True)
+    severity: Mapped[str] = mapped_column(String(16))
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_sent: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

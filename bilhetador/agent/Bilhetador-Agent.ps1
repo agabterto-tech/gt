@@ -6,7 +6,8 @@
     Lê o log Microsoft-Windows-PrintService/Operational:
       - Evento 307 (DocumentPrinted): usuário, estação, impressora, porta, bytes e páginas;
       - Evento 805 (RenderJobDiag): cópias e modo de cor (DEVMODE dmColor: 1 = PB, 2 = cor);
-      - A cada hora, inventário das impressoras (driver, porta/IP, compartilhamento, cor, duplex padrão).
+      - A cada hora, inventário das impressoras (driver, porta/IP, compartilhamento, cor, duplex padrão)
+        e níveis de toner/insumos por SNMP (olePrn.OleSNMP, comunidade configurável em agent.json).
     Correlaciona 805 -> 307 pelo JobId, envia em lotes via HTTPS para a API central e mantém
     fila local (queue\) quando a API está indisponível. Reenvios são seguros: a API é idempotente
     pelo RecordId do evento 307.
@@ -21,7 +22,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$AgentVersion = '1.1.0'
+$AgentVersion = '1.2.0'
 $LogName      = 'Microsoft-Windows-PrintService/Operational'
 $ConfigPath   = Join-Path $BaseDir 'agent.json'
 $KeyPath      = Join-Path $BaseDir 'agent.key'
@@ -30,7 +31,8 @@ $QueueDir     = Join-Path $BaseDir 'queue'
 $LogPath      = Join-Path $BaseDir 'logs\agent.log'
 $CorrelationWindow = 2000   # registros relidos para encontrar o 805 de cada 307
 $MaxQueueFiles     = 5000
-$InventoryEveryMin = 60     # inventário das impressoras (Get-Printer) a cada hora
+$InventoryEveryMin = 60     # inventário das impressoras (Get-Printer + SNMP) a cada hora
+$SnmpBudgetSec     = 240    # tempo máximo por rodada consultando impressoras via SNMP
 
 Add-Type -AssemblyName System.Security
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -149,9 +151,65 @@ function Send-Json([string]$Path, $Body, $Config, [string]$ApiKey) {
     return Invoke-RestMethod @params
 }
 
-function Get-PrinterInventory {
-    # Inventário no estilo das soluções comerciais: driver, porta/IP, compartilhamento, cor e duplex padrão
+function Get-SnmpTable($Snmp, [string]$Oid) {
+    # GetTree devolve uma matriz [2,n] (OID, valor); indexamos pelo último número do OID
+    $map = @{}
+    try { $tree = $Snmp.GetTree($Oid) } catch { return $map }
+    if ($null -eq $tree) { return $map }
+    for ($i = 0; $i -le $tree.GetUpperBound(1); $i++) {
+        $map[([string]$tree[0, $i]).Split('.')[-1]] = $tree[1, $i]
+    }
+    return $map
+}
+
+function Get-PrinterSupplies([string]$Ip, [string]$Community) {
+    # Printer-MIB (RFC 3805): prtMarkerSupplies. Retorna $null quando a impressora não responde a SNMP.
+    $kinds = @{ 3 = 'toner'; 21 = 'toner'; 9 = 'cilindro'; 15 = 'fusor'; 4 = 'residuo'; 5 = 'tinta'; 6 = 'tinta' }
+    $snmp = New-Object -ComObject olePrn.OleSNMP
+    try {
+        $snmp.Open($Ip, $Community, 1, 2000)
+        $desc = Get-SnmpTable $snmp '.1.3.6.1.2.1.43.11.1.1.6.1'
+        if ($desc.Count -eq 0) { return $null }
+        $type  = Get-SnmpTable $snmp '.1.3.6.1.2.1.43.11.1.1.5.1'
+        $max   = Get-SnmpTable $snmp '.1.3.6.1.2.1.43.11.1.1.8.1'
+        $level = Get-SnmpTable $snmp '.1.3.6.1.2.1.43.11.1.1.9.1'
+        $out = New-Object System.Collections.Generic.List[object]
+        foreach ($idx in $desc.Keys) {
+            $name = (([string]$desc[$idx]) -replace '[^\x20-\x7E\u00C0-\u00FF]', '').Trim()
+            if (-not $name) { continue }
+            $m = ConvertTo-IntOrNull $max[$idx]
+            $l = ConvertTo-IntOrNull $level[$idx]
+            $pct = $null
+            if ($m -gt 0 -and $null -ne $l -and $l -ge 0) { $pct = [int][Math]::Min(100, [Math]::Round(100.0 * $l / $m)) }
+            $color = $null
+            switch -Regex ($name.ToLower()) {
+                'black|preto|negro|\bbk\b' { $color = 'preto'; break }
+                'cyan|ciano'                 { $color = 'ciano'; break }
+                'magenta'                    { $color = 'magenta'; break }
+                'yellow|amarelo'             { $color = 'amarelo'; break }
+            }
+            $kind = $kinds[[int](ConvertTo-IntOrNull $type[$idx])]
+            if (-not $kind) { $kind = 'outro' }
+            $out.Add([ordered]@{ name = $name.Substring(0, [Math]::Min(255, $name.Length)); kind = $kind; color = $color; level_pct = $pct })
+        }
+        return ,$out
+    } catch {
+        return $null
+    } finally {
+        try { $snmp.Close() } catch { }
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($snmp)
+    }
+}
+
+function Get-PrinterInventory($Config) {
+    # Inventário no estilo das soluções comerciais: driver, porta/IP, compartilhamento, cor, duplex padrão e insumos
     Import-Module PrintManagement -ErrorAction Stop
+    $snmpOn = $true
+    if ($Config.PSObject.Properties['SnmpEnabled']) { $snmpOn = [bool]$Config.SnmpEnabled }
+    $community = 'public'
+    if ($Config.PSObject.Properties['SnmpCommunity'] -and $Config.SnmpCommunity) { $community = [string]$Config.SnmpCommunity }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $snmpCache = @{}
     $ports = @{}
     foreach ($p in Get-PrinterPort -ErrorAction SilentlyContinue) {
         $addr = $null
@@ -169,7 +227,7 @@ function Get-PrinterInventory {
         } catch { }   # impressora offline ou driver sem suporte: segue sem esses campos
         $hostAddr = $ports[$pr.PortName]
         if (-not $hostAddr -and $pr.PortName -match '^IP_(.+)$') { $hostAddr = $Matches[1] }
-        $list.Add([ordered]@{
+        $entry = [ordered]@{
             name           = [string]$pr.Name
             driver         = [string]$pr.DriverName
             port_name      = [string]$pr.PortName
@@ -181,7 +239,12 @@ function Get-PrinterInventory {
             color_capable  = $color
             duplex_default = $duplex
             status         = [string]$pr.PrinterStatus
-        })
+        }
+        if ($snmpOn -and $hostAddr -and $clock.Elapsed.TotalSeconds -lt $SnmpBudgetSec) {
+            if (-not $snmpCache.ContainsKey($hostAddr)) { $snmpCache[$hostAddr] = Get-PrinterSupplies $hostAddr $community }
+            if ($null -ne $snmpCache[$hostAddr]) { $entry['supplies'] = $snmpCache[$hostAddr].ToArray() }
+        }
+        $list.Add($entry)
     }
     return ,$list
 }
@@ -191,10 +254,12 @@ function Send-Inventory($State, $Config, [string]$ApiKey) {
     if ($State.PSObject.Properties['LastInventory'] -and $State.LastInventory) {
         $last = [datetime]::Parse([string]$State.LastInventory, [Globalization.CultureInfo]::InvariantCulture)
     }
-    if (((Get-Date).ToUniversalTime() - $last).TotalMinutes -lt $InventoryEveryMin) { return }
-    $printers = Get-PrinterInventory
+    $every = $InventoryEveryMin
+    if ($Config.PSObject.Properties['InventoryMinutes'] -and $Config.InventoryMinutes) { $every = [int]$Config.InventoryMinutes }
+    if (((Get-Date).ToUniversalTime() - $last).TotalMinutes -lt $every) { return }
+    $printers = Get-PrinterInventory $Config
     $r = Send-Json '/api/v1/agent/printers' ([ordered]@{ agent_version = $AgentVersion; printers = $printers.ToArray() }) $Config $ApiKey
-    Write-Log ("Inventário enviado: {0} impressoras" -f $r.printers)
+    Write-Log ("Inventário enviado: {0} impressoras ({1} com níveis de insumo via SNMP)" -f $r.printers, @($printers | Where-Object { $_.Contains('supplies') }).Count)
     $State | Add-Member -NotePropertyName LastInventory -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
 }
 

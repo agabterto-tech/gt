@@ -18,17 +18,20 @@ _total_cost = func.coalesce(func.sum(PrintJob.cost), 0)
 _jobs = func.count(PrintJob.id)
 
 
-def _in_period(start: date, end: date):
+def _in_period(start: date, end: date, user_id: int | None = None):
     lo, hi = local_range(start, end)
-    return (PrintJob.printed_at >= lo, PrintJob.printed_at < hi)
+    conds = [PrintJob.printed_at >= lo, PrintJob.printed_at < hi]
+    if user_id is not None:
+        conds.append(PrintJob.user_id == user_id)
+    return tuple(conds)
 
 
-def kpis(db: Session, start: date, end: date) -> dict:
+def kpis(db: Session, start: date, end: date, user_id: int | None = None) -> dict:
     row = db.execute(
         select(_jobs, _total_pages, _color_pages, _total_cost,
                func.count(func.distinct(PrintJob.user_id)),
                func.count(func.distinct(PrintJob.printer_id)))
-        .where(*_in_period(start, end))
+        .where(*_in_period(start, end, user_id))
     ).one()
     jobs, pages, color, cost, users, printers = row
     return {
@@ -43,11 +46,11 @@ def kpis(db: Session, start: date, end: date) -> dict:
     }
 
 
-def daily(db: Session, start: date, end: date) -> list[dict]:
+def daily(db: Session, start: date, end: date, user_id: int | None = None) -> list[dict]:
     day = local_day(db, PrintJob.printed_at).label("day")
     rows = db.execute(
         select(day, _total_pages, _color_pages, _total_cost)
-        .where(*_in_period(start, end)).group_by(day).order_by(day)
+        .where(*_in_period(start, end, user_id)).group_by(day).order_by(day)
     ).all()
     by_day = {str(r[0]): r for r in rows}
     out, cur = [], start
@@ -60,7 +63,8 @@ def daily(db: Session, start: date, end: date) -> list[dict]:
     return out
 
 
-def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None = None) -> list[dict]:
+def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None = None,
+            user_id: int | None = None) -> list[dict]:
     if by == "user":
         key = (User.id, User.username, User.display_name)
         stmt = select(*key, _jobs, _total_pages, _color_pages, _total_cost).join(User, PrintJob.user_id == User.id)
@@ -78,7 +82,7 @@ def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None 
         key = (PrintServer.id, PrintServer.name, PrintServer.description)
         stmt = select(*key, _jobs, _total_pages, _color_pages, _total_cost).join(
             PrintServer, PrintJob.server_id == PrintServer.id)
-    stmt = stmt.where(*_in_period(start, end)).group_by(*key).order_by(_total_pages.desc())
+    stmt = stmt.where(*_in_period(start, end, user_id)).group_by(*key).order_by(_total_pages.desc())
     if limit:
         stmt = stmt.limit(limit)
     return [

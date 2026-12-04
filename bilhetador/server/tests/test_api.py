@@ -142,3 +142,77 @@ def test_add_missing_columns_on_legacy_table(db):
 def test_agent_scripts_are_downloadable(client):
     r = client.get("/agent/Install-Agent.ps1")
     assert r.status_code == 200 and "Install-Agent" in r.text
+
+
+def test_user_crud_and_delete_rules(admin):
+    dept = admin.post("/api/v1/departments", json={"name": "Faturamento", "cost_center": "CC1"}).json()
+    r = admin.post("/api/v1/users", json={"username": "UNIMED\\Ana.Souza", "display_name": "Ana Souza",
+                                          "department_id": dept["id"], "monthly_page_quota": 200})
+    assert r.status_code == 201 and r.json()["username"] == "ana.souza" and r.json()["source"] == "manual"
+    assert admin.post("/api/v1/users", json={"username": "ana.souza"}).status_code == 409
+    assert admin.post("/api/v1/users", json={"username": "x", "department_id": 999}).status_code == 422
+    uid = r.json()["id"]
+    r = admin.patch(f"/api/v1/users/{uid}", json={"email": "ana@x.com", "notes": "  teste ", "monthly_page_quota": None})
+    assert r.json()["email"] == "ana@x.com" and r.json()["notes"] == "teste" and r.json()["monthly_page_quota"] is None
+    send(admin, [job(1, user="ana.souza")])
+    assert admin.delete(f"/api/v1/users/{uid}").status_code == 409  # tem histórico
+    assert admin.patch(f"/api/v1/users/{uid}", json={"active": False}).json()["active"] is False
+    other = admin.post("/api/v1/users", json={"username": "sem.historico"}).json()
+    assert admin.delete(f"/api/v1/users/{other['id']}").status_code == 204
+
+
+def test_user_list_filters_and_detail(admin):
+    send(admin, [job(1, user="ana", pages=10, copies=1), job(2, user="bia", pages=3, copies=1)])
+    page = admin.get("/api/v1/users", params={"sort": "pages"}).json()
+    assert [u["username"] for u in page["items"]] == ["ana", "bia"] and page["items"][0]["month_pages"] == 10
+    assert admin.get("/api/v1/users", params={"q": "bi"}).json()["total"] == 1
+    uid = page["items"][0]["id"]
+    admin.patch(f"/api/v1/users/{uid}", json={"monthly_page_quota": 10})
+    assert admin.get("/api/v1/users", params={"quota": "exceeded"}).json()["total"] == 1
+    d = admin.get(f"/api/v1/users/{uid}").json()
+    assert d["month"]["pages"] == 10 and d["recent_jobs"][0]["total_pages"] == 10 and len(d["daily"]) == 30
+
+
+def test_balance_ledger_debits_only_after_first_credit(admin):
+    send(admin, [job(1, user="carla", pages=100, copies=1)])  # 8,00 antes do 1º crédito: não conta
+    uid = admin.get("/api/v1/users", params={"q": "carla"}).json()["items"][0]["id"]
+    assert admin.get(f"/api/v1/users/{uid}").json()["user"]["balance"] is None
+    assert admin.post(f"/api/v1/users/{uid}/adjust", json={"amount": "0"}).status_code == 422
+    assert admin.post(f"/api/v1/users/{uid}/adjust", json={"amount": "20.00", "comment": "Recarga"}).status_code == 201
+    send(admin, [job(2, user="carla", pages=50, copies=1, printed_at=(datetime.now(UTC) + timedelta(minutes=1)).isoformat())])
+    d = admin.get(f"/api/v1/users/{uid}").json()
+    assert d["user"]["balance"] == "16.00"  # 20,00 - 50 x 0,08
+    assert d["transactions"][0]["comment"] == "Recarga"
+    assert admin.get("/api/v1/users", params={"q": "carla"}).json()["items"][0]["balance"] == "16.00"
+
+
+def test_bulk_actions_and_csv_import_export(admin):
+    send(admin, [job(1, user="u1"), job(2, user="u2"), job(3, user="u3")])
+    ids = [u["id"] for u in admin.get("/api/v1/users").json()["items"]]
+    assert admin.post("/api/v1/users/bulk", json={"ids": ids, "action": "set_quota", "value": "300"}).json() == {"affected": 3}
+    assert admin.post("/api/v1/users/bulk", json={"ids": ids, "action": "set_quota", "value": "abc"}).status_code == 422
+    assert all(u["monthly_page_quota"] == 300 for u in admin.get("/api/v1/users").json()["items"])
+    admin.post("/api/v1/users/bulk", json={"ids": ids[:1], "action": "deactivate"})
+    assert admin.get("/api/v1/users", params={"active": "false"}).json()["total"] == 1
+    admin.post("/api/v1/users/bulk", json={"ids": ids, "action": "add_credit", "value": "10,50", "comment": "Bônus"})
+    assert admin.get(f"/api/v1/users/{ids[0]}").json()["user"]["balance"] == "10.50"
+
+    csv = "usuario;nome;email;setor;cota;credito\nnovo.user;Novo User;n@x.com;Jurídico;150;5,00\nu1;Renomeado;;;;\n;sem login;;;;\nruim;Ruim;;;abc;\n"
+    res = admin.post("/api/v1/users/import", json={"csv": csv}).json()
+    assert res["created"] == 1 and res["updated"] == 1 and len(res["errors"]) == 2
+    novo = admin.get("/api/v1/users", params={"q": "novo.user"}).json()["items"][0]
+    assert novo["department"] == "Jurídico" and novo["monthly_page_quota"] == 150 and novo["balance"] == "5.00"
+    assert admin.post("/api/v1/users/import", json={"csv": "foo,bar\n1,2"}).json()["errors"]
+    out = admin.get("/api/v1/users/export").text
+    assert "novo.user" in out and out.startswith("﻿usuario;nome")
+
+
+def test_department_edit_delete_and_viewer_cannot_write(admin, client):
+    d = admin.post("/api/v1/departments", json={"name": "Temp"}).json()
+    assert admin.patch(f"/api/v1/departments/{d['id']}", json={"monthly_page_quota": 50}).json()["monthly_page_quota"] == 50
+    assert admin.patch(f"/api/v1/departments/{d['id']}", json={"name": None}).status_code == 422
+    uid = admin.post("/api/v1/users", json={"username": "lotado", "department_id": d["id"]}).json()["id"]
+    assert admin.delete(f"/api/v1/departments/{d['id']}").status_code == 204
+    assert admin.get(f"/api/v1/users/{uid}").json()["user"]["department_id"] is None
+    client.cookies.clear()
+    assert client.post("/api/v1/users", json={"username": "x"}).status_code == 401

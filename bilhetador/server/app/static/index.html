@@ -35,7 +35,8 @@
 
   <!-- Aplicação -->
   <div id="shell" class="shell" hidden>
-    <aside class="sidebar">
+    <div class="scrim" id="scrim"></div>
+    <aside class="sidebar" id="sidebar">
       <div class="brand">
         <img src="/static/logo.svg" alt="" width="36" height="36">
         <div><strong>Bilhetador</strong><span>Gestão de impressão</span></div>
@@ -45,6 +46,8 @@
         <a href="#extrato" data-view="extrato">Extrato de impressões</a>
         <a href="#relatorios" data-view="relatorios">Relatórios</a>
         <a href="#cotas" data-view="cotas">Cotas</a>
+        <a href="#insumos" data-view="insumos">Insumos</a>
+        <a href="#alertas" data-view="alertas">Alertas<b class="nav-badge" id="badge-alerts" hidden></b></a>
         <span class="nav-label">Cadastros</span>
         <a href="#impressoras" data-view="impressoras">Impressoras e tarifas</a>
         <a href="#usuarios" data-view="usuarios">Usuários</a>
@@ -62,7 +65,10 @@
     </aside>
     <div class="content">
       <header class="topbar">
-        <div>
+        <button class="menu-btn" id="menu" aria-label="Abrir menu" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+        </button>
+        <div class="titles">
           <p class="eyebrow" id="view-eyebrow"></p>
           <h1 id="view-title"></h1>
         </div>

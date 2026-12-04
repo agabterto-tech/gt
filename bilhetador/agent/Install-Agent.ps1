@@ -16,6 +16,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^https://')][string]$ApiUrl,
     [Parameter(Mandatory)][ValidatePattern('^blt_[A-Za-z0-9_-]{20,}$')][string]$ApiKey,
     [switch]$ImportHistory,          # envia também os eventos já existentes no log
+    [string]$SnmpCommunity = 'public',   # comunidade SNMP de leitura das impressoras (toner)
+    [switch]$NoSnmp,
     [int]$IntervalMinutes = 1,
     [int]$LogSizeMB = 256,
     [string]$BaseDir = "$env:ProgramData\Bilhetador"
@@ -56,7 +58,7 @@ Set-Acl -Path $BaseDir -AclObject $acl
 
 Write-Host '3/5 Gravando configuração e chave (protegida por DPAPI da máquina)...'
 Copy-Item (Join-Path $PSScriptRoot 'Bilhetador-Agent.ps1') $BaseDir -Force
-@{ ApiUrl = $ApiUrl; BatchSize = 500 } | ConvertTo-Json | Set-Content "$BaseDir\agent.json" -Encoding UTF8
+@{ ApiUrl = $ApiUrl; BatchSize = 500; SnmpEnabled = (-not $NoSnmp); SnmpCommunity = $SnmpCommunity; InventoryMinutes = 60 } | ConvertTo-Json | Set-Content "$BaseDir\agent.json" -Encoding UTF8
 $protected = [Security.Cryptography.ProtectedData]::Protect(
     [Text.Encoding]::UTF8.GetBytes($ApiKey), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
 [IO.File]::WriteAllBytes("$BaseDir\agent.key", $protected)

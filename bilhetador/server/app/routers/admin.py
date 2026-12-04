@@ -1,23 +1,21 @@
 """Cadastros: servidores, impressoras (tarifas), setores, usuários (cotas), sincronização AD e auditoria."""
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import AuditLog, Department, Printer, PrintServer, User
+from app.models import AuditLog, Department, PrintJob, Printer, PrintServer, User
 from app.schemas import (
     DepartmentOut,
+    DepartmentUpdate,
     DepartmentUpsert,
-    Page,
     PrinterOut,
     PrinterUpdate,
     ServerCreate,
     ServerCreated,
     ServerOut,
-    UserOut,
-    UserUpdate,
 )
 from app.security import Principal, audit, current_principal, hash_api_key, new_api_key, require_admin
 from app.services import ad
@@ -119,44 +117,34 @@ def create_department(body: DepartmentUpsert, db: Session = Depends(get_db),
 
 
 @router.patch("/departments/{dept_id}", response_model=DepartmentOut)
-def update_department(dept_id: int, body: DepartmentUpsert, db: Session = Depends(get_db),
+def update_department(dept_id: int, body: DepartmentUpdate, db: Session = Depends(get_db),
                       admin: Principal = Depends(require_admin)):
     dept = _get(db, Department, dept_id)
     changes = body.model_dump(exclude_unset=True)
+    if "name" in changes and changes["name"] is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nome do setor é obrigatório")
     for field, value in changes.items():
         setattr(dept, field, value)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Já existe um setor com esse nome") from None
     audit(db, admin, "setor_alterado", f"{dept.name}: {changes}")
     db.commit()
     return dept
 
 
-# ---------- usuários e cotas ----------
-@router.get("/users", response_model=Page[UserOut])
-def list_users(q: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
-               page_size: int = Query(50, ge=1, le=500), db: Session = Depends(get_db),
-               _: Principal = Depends(current_principal)):
-    stmt = select(User)
-    if q:
-        like = f"%{q.lower()}%"
-        stmt = stmt.where(or_(func.lower(User.username).like(like), func.lower(User.display_name).like(like)))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    items = db.scalars(stmt.order_by(User.username).offset((page - 1) * page_size).limit(page_size)).all()
-    return Page[UserOut](items=[UserOut.model_validate(u) for u in items], total=total, page=page,
-                         page_size=page_size)
-
-
-@router.patch("/users/{user_id}", response_model=UserOut)
-def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db),
-                admin: Principal = Depends(require_admin)):
-    user = _get(db, User, user_id)
-    changes = body.model_dump(exclude_unset=True)
-    if changes.get("department_id") is not None:
-        _get(db, Department, changes["department_id"])
-    for field, value in changes.items():
-        setattr(user, field, value)
-    audit(db, admin, "usuario_alterado", f"{user.username}: {changes}")
+@router.delete("/departments/{dept_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_department(dept_id: int, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)):
+    dept = _get(db, Department, dept_id)
+    if db.scalar(select(func.count()).select_from(PrintJob).where(PrintJob.department_id == dept_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "O setor tem histórico de impressões e não pode ser excluído. Renomeie-o ou zere a cota.")
+    db.execute(update(User).where(User.department_id == dept_id).values(department_id=None))
+    audit(db, admin, "setor_excluido", dept.name)
+    db.delete(dept)
     db.commit()
-    return user
 
 
 # ---------- AD e auditoria ----------

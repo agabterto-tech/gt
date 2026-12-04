@@ -1,6 +1,7 @@
 """Contratos de entrada/saída da API."""
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,6 +32,13 @@ class AgentHeartbeat(BaseModel):
     agent_version: str | None = Field(default=None, max_length=32)
 
 
+class AgentSupply(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    kind: str = Field(default="outro", max_length=32)
+    color: str | None = Field(default=None, max_length=16)
+    level_pct: int | None = Field(default=None, ge=0, le=100)
+
+
 class AgentPrinter(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     driver: str | None = Field(default=None, max_length=255)
@@ -43,6 +51,7 @@ class AgentPrinter(BaseModel):
     color_capable: bool | None = None
     duplex_default: str | None = Field(default=None, max_length=32)
     status: str | None = Field(default=None, max_length=64)
+    supplies: list[AgentSupply] | None = Field(default=None, max_length=64)
 
 
 class AgentInventory(BaseModel):
@@ -142,11 +151,65 @@ class UserOut(ORM):
     monthly_page_quota: int | None
     active: bool
     source: str
+    id_number: str | None = None
+    notes: str | None = None
+    restricted: bool = False
+
+
+class UserListItem(UserOut):
+    department: str | None = None
+    month_pages: int = 0
+    month_cost: Decimal = Decimal(0)
+    balance: Decimal | None = None
+
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._@\\-]+$")
+    display_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    department_id: int | None = None
+    cost_center: str | None = Field(default=None, max_length=64)
+    monthly_page_quota: int | None = Field(default=None, ge=0)
+    id_number: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=512)
+    restricted: bool = False
+    active: bool = True
 
 
 class UserUpdate(BaseModel):
-    monthly_page_quota: int | None = Field(default=None, ge=0)
+    display_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
     department_id: int | None = None
+    cost_center: str | None = Field(default=None, max_length=64)
+    monthly_page_quota: int | None = Field(default=None, ge=0)
+    id_number: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=512)
+    restricted: bool | None = None
+    active: bool | None = None
+
+
+class AdjustIn(BaseModel):
+    amount: Decimal = Field(ge=-100000, le=100000, max_digits=12, decimal_places=2)
+    comment: str | None = Field(default=None, max_length=255)
+
+
+class BulkIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+    action: Literal["set_quota", "clear_quota", "activate", "deactivate", "set_department", "add_credit",
+                    "set_restricted", "clear_restricted"]
+    value: str | None = Field(default=None, max_length=64)
+    comment: str | None = Field(default=None, max_length=255)
+
+
+class ImportIn(BaseModel):
+    csv: str = Field(max_length=5_000_000)
+    update_existing: bool = True
+
+
+class DepartmentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    cost_center: str | None = Field(default=None, max_length=64)
+    monthly_page_quota: int | None = Field(default=None, ge=0)
 
 
 class JobOut(BaseModel):
@@ -177,3 +240,62 @@ class Page[T](BaseModel):
 class Period(BaseModel):
     start: date
     end: date
+
+
+# ---------- insumos ----------
+SupplyKind = Literal["toner", "cilindro", "fusor", "papel", "tinta", "outro"]
+
+
+class SupplyItemIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    kind: SupplyKind = "toner"
+    compatible_models: str | None = Field(default=None, max_length=255)
+    unit: str = Field(default="un", min_length=1, max_length=16)
+    quantity: int = Field(default=0, ge=0, le=1_000_000)
+    min_quantity: int = Field(default=0, ge=0, le=1_000_000)
+    unit_cost: Decimal | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=2)
+
+
+class SupplyItemUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    kind: SupplyKind | None = None
+    compatible_models: str | None = Field(default=None, max_length=255)
+    unit: str | None = Field(default=None, min_length=1, max_length=16)
+    min_quantity: int | None = Field(default=None, ge=0, le=1_000_000)
+    unit_cost: Decimal | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=2)
+    active: bool | None = None
+
+
+class SupplyItemOut(ORM):
+    id: int
+    name: str
+    kind: str
+    compatible_models: str | None
+    unit: str
+    quantity: int
+    min_quantity: int
+    unit_cost: Decimal | None
+    active: bool
+
+
+class MovementIn(BaseModel):
+    quantity: int = Field(ge=-1_000_000, le=1_000_000, description="Positivo = entrada, negativo = saída")
+    printer_id: int | None = None
+    comment: str | None = Field(default=None, max_length=255)
+
+
+# ---------- alertas ----------
+Topic = Literal["insumos", "estoque", "cotas", "servidores", "impressoras"]
+
+
+class RecipientIn(BaseModel):
+    email: str = Field(max_length=255, pattern=r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+    name: str | None = Field(default=None, max_length=128)
+    topics: list[Topic] = Field(default_factory=lambda: ["insumos", "estoque", "cotas", "servidores", "impressoras"])
+    active: bool = True
+
+
+class RecipientUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=128)
+    topics: list[Topic] | None = None
+    active: bool | None = None
