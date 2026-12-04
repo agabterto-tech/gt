@@ -109,3 +109,31 @@ def test_printer_pricing_override(admin, db):
 def test_security_headers(client):
     r = client.get("/healthz")
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+
+
+def test_printer_inventory_preserves_manual_settings(admin):
+    send(admin, [job(1)])
+    printer = admin.get("/api/v1/printers").json()[0]
+    admin.patch(f"/api/v1/printers/{printer['id']}", json={"cost_mono": "0.05", "location": "Recepção"})
+    inv = {"agent_version": "1.1.0", "printers": [
+        {"name": "RECEPCAO-01", "driver": "HP Universal PCL6", "port_name": "IP_10.1.1.20",
+         "host_address": "10.1.1.20", "location": "Térreo", "color_capable": True, "duplex_default": "TwoSidedLongEdge",
+         "status": "Normal", "shared": True, "share_name": "RECEPCAO01"},
+        {"name": "NOVA-COLOR", "color_capable": True}]}
+    r = admin.post("/api/v1/agent/printers", json=inv, headers={"X-Agent-Key": AGENT_KEY})
+    assert r.json() == {"printers": 2}
+    printers = {p["name"]: p for p in admin.get("/api/v1/printers").json()}
+    rec = printers["RECEPCAO-01"]
+    assert rec["driver"] == "HP Universal PCL6" and rec["host_address"] == "10.1.1.20"
+    assert rec["location"] == "Recepção" and rec["cost_mono"] == "0.0500"
+    assert printers["NOVA-COLOR"]["is_color"] is True
+
+
+def test_add_missing_columns_on_legacy_table(db):
+    from sqlalchemy import inspect, text
+
+    from app.db import get_engine, init_db
+    with get_engine().begin() as conn:
+        conn.execute(text("ALTER TABLE printers DROP COLUMN driver"))
+    init_db()
+    assert "driver" in {c["name"] for c in inspect(get_engine()).get_columns("printers")}

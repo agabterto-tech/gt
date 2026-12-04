@@ -5,7 +5,8 @@
 .DESCRIPTION
     Lê o log Microsoft-Windows-PrintService/Operational:
       - Evento 307 (DocumentPrinted): usuário, estação, impressora, porta, bytes e páginas;
-      - Evento 805 (RenderJobDiag): cópias e modo de cor (DEVMODE dmColor: 1 = PB, 2 = cor).
+      - Evento 805 (RenderJobDiag): cópias e modo de cor (DEVMODE dmColor: 1 = PB, 2 = cor);
+      - A cada hora, inventário das impressoras (driver, porta/IP, compartilhamento, cor, duplex padrão).
     Correlaciona 805 -> 307 pelo JobId, envia em lotes via HTTPS para a API central e mantém
     fila local (queue\) quando a API está indisponível. Reenvios são seguros: a API é idempotente
     pelo RecordId do evento 307.
@@ -20,7 +21,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$AgentVersion = '1.0.0'
+$AgentVersion = '1.1.0'
 $LogName      = 'Microsoft-Windows-PrintService/Operational'
 $ConfigPath   = Join-Path $BaseDir 'agent.json'
 $KeyPath      = Join-Path $BaseDir 'agent.key'
@@ -29,6 +30,7 @@ $QueueDir     = Join-Path $BaseDir 'queue'
 $LogPath      = Join-Path $BaseDir 'logs\agent.log'
 $CorrelationWindow = 2000   # registros relidos para encontrar o 805 de cada 307
 $MaxQueueFiles     = 5000
+$InventoryEveryMin = 60     # inventário das impressoras (Get-Printer) a cada hora
 
 Add-Type -AssemblyName System.Security
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -147,6 +149,55 @@ function Send-Json([string]$Path, $Body, $Config, [string]$ApiKey) {
     return Invoke-RestMethod @params
 }
 
+function Get-PrinterInventory {
+    # Inventário no estilo das soluções comerciais: driver, porta/IP, compartilhamento, cor e duplex padrão
+    Import-Module PrintManagement -ErrorAction Stop
+    $ports = @{}
+    foreach ($p in Get-PrinterPort -ErrorAction SilentlyContinue) {
+        $addr = $null
+        if ($p.PSObject.Properties['PrinterHostAddress']) { $addr = $p.PrinterHostAddress }
+        $ports[$p.Name] = $addr
+    }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($pr in Get-Printer -ErrorAction Stop) {
+        $color = $null
+        $duplex = $null
+        try {
+            $cfg = Get-PrintConfiguration -PrinterName $pr.Name -ErrorAction Stop
+            $color = [bool]$cfg.Color
+            $duplex = [string]$cfg.DuplexingMode
+        } catch { }   # impressora offline ou driver sem suporte: segue sem esses campos
+        $hostAddr = $ports[$pr.PortName]
+        if (-not $hostAddr -and $pr.PortName -match '^IP_(.+)$') { $hostAddr = $Matches[1] }
+        $list.Add([ordered]@{
+            name           = [string]$pr.Name
+            driver         = [string]$pr.DriverName
+            port_name      = [string]$pr.PortName
+            host_address   = $hostAddr
+            share_name     = [string]$pr.ShareName
+            shared         = [bool]$pr.Shared
+            location       = [string]$pr.Location
+            comment        = [string]$pr.Comment
+            color_capable  = $color
+            duplex_default = $duplex
+            status         = [string]$pr.PrinterStatus
+        })
+    }
+    return ,$list
+}
+
+function Send-Inventory($State, $Config, [string]$ApiKey) {
+    $last = [datetime]::MinValue
+    if ($State.PSObject.Properties['LastInventory'] -and $State.LastInventory) {
+        $last = [datetime]::Parse([string]$State.LastInventory, [Globalization.CultureInfo]::InvariantCulture)
+    }
+    if (((Get-Date).ToUniversalTime() - $last).TotalMinutes -lt $InventoryEveryMin) { return }
+    $printers = Get-PrinterInventory
+    $r = Send-Json '/api/v1/agent/printers' ([ordered]@{ agent_version = $AgentVersion; printers = $printers.ToArray() }) $Config $ApiKey
+    Write-Log ("Inventário enviado: {0} impressoras" -f $r.printers)
+    $State | Add-Member -NotePropertyName LastInventory -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
+}
+
 function Send-Queue($Config, [string]$ApiKey) {
     if (-not (Test-Path $QueueDir)) { return }
     foreach ($file in Get-ChildItem $QueueDir -Filter '*.json' | Sort-Object Name) {
@@ -199,6 +250,8 @@ try {
     }
 
     if ($apiUp) {
+        try { Send-Inventory $state $config $apiKey; Save-State $state }
+        catch { Write-Log "Inventário falhou: $($_.Exception.Message)" 'WARN' }
         try { Send-Json '/api/v1/agent/heartbeat' @{ agent_version = $AgentVersion } $config $apiKey | Out-Null }
         catch { Write-Log "Heartbeat falhou: $($_.Exception.Message)" 'WARN' }
     }

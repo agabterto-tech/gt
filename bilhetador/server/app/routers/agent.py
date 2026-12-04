@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models import PrintServer
-from app.schemas import AgentBatch, AgentHeartbeat, IngestResult
+from app.schemas import AgentBatch, AgentHeartbeat, AgentInventory, IngestResult
 from app.security import get_agent_server
-from app.services.ingest import ingest_jobs
+from app.services.ingest import ingest_jobs, sync_inventory
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agente"])
 
@@ -39,3 +39,14 @@ def heartbeat(
     if body.agent_version:
         server.agent_version = body.agent_version
     db.commit()
+
+
+@router.post("/printers")
+def post_printers(
+    body: AgentInventory,
+    server: PrintServer = Depends(get_agent_server),
+    db: Session = Depends(get_db),
+) -> dict:
+    if body.agent_version:
+        server.agent_version = body.agent_version
+    return {"printers": sync_inventory(db, server, body.printers)}

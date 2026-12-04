@@ -16,6 +16,7 @@ Detalhes de arquitetura, modelo de dados e decisões em [docs/ARQUITETURA.md](do
 
 ## Funcionalidades
 
+- **Inventário** das impressoras a cada hora: driver, IP/porta, compartilhamento, local, cor, duplex padrão e status (toner, papel, offline).
 - **Coleta** dos eventos 307 e 805 do log `PrintService/Operational`: usuário, estação, impressora,
   documento, páginas, cópias e cor. Fila local quando a API está fora e envio idempotente.
 - **Custo por página** PB e cor, por impressora (com tarifa padrão). O custo é gravado no momento da

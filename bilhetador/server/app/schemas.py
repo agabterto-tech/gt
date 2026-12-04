@@ -31,6 +31,25 @@ class AgentHeartbeat(BaseModel):
     agent_version: str | None = Field(default=None, max_length=32)
 
 
+class AgentPrinter(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    driver: str | None = Field(default=None, max_length=255)
+    port_name: str | None = Field(default=None, max_length=255)
+    host_address: str | None = Field(default=None, max_length=255)
+    share_name: str | None = Field(default=None, max_length=255)
+    shared: bool | None = None
+    location: str | None = Field(default=None, max_length=255)
+    comment: str | None = Field(default=None, max_length=255)
+    color_capable: bool | None = None
+    duplex_default: str | None = Field(default=None, max_length=32)
+    status: str | None = Field(default=None, max_length=64)
+
+
+class AgentInventory(BaseModel):
+    agent_version: str | None = Field(default=None, max_length=32)
+    printers: list[AgentPrinter] = Field(max_length=2000)
+
+
 class IngestResult(BaseModel):
     accepted: int
     duplicates: int
@@ -80,6 +99,16 @@ class PrinterOut(ORM):
     cost_mono: Decimal | None
     cost_color: Decimal | None
     active: bool
+    driver: str | None = None
+    port_name: str | None = None
+    host_address: str | None = None
+    share_name: str | None = None
+    shared: bool | None = None
+    comment: str | None = None
+    color_capable: bool | None = None
+    duplex_default: str | None = None
+    status: str | None = None
+    inventory_at: datetime | None = None
 
 
 class PrinterUpdate(BaseModel):

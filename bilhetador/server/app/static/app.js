@@ -208,6 +208,8 @@ function table(cols, rows, empty = "Nenhum registro.") {
 }
 const pill = (cls, text) => h("span", { class: `pill ${cls}` }, text);
 const QUOTA_LABEL = { ok: "Dentro", alerta: "Atenção", excedida: "Excedida", sem_cota: "Sem cota" };
+const DUPLEX = { OneSided: "Simplex", TwoSidedLongEdge: "Frente e verso", TwoSidedShortEdge: "Frente e verso (borda curta)" };
+const PSTATUS = { Normal: "Normal", Offline: "Offline", Error: "Erro", PaperJam: "Papel atolado", PaperOut: "Sem papel", TonerLow: "Toner baixo", NoToner: "Sem toner", Paused: "Pausada" };
 const download = (path) => { location.href = path; };
 
 /* ---------- telas ---------- */
@@ -314,8 +316,12 @@ async function viewPrinters() {
   const patch = (id, body) => api(`/api/v1/printers/${id}`, { method: "PATCH", body });
   return card("Impressoras descobertas", h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor (vazio = padrão)`),
     table([
-      { t: "Impressora", v: (p) => h("strong", {}, p.name) },
-      { t: "Servidor", v: (p) => srv[p.server_id] || "—" },
+      { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário")) },
+      { t: "Servidor", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, p.share_name ? `\\\\${srv[p.server_id] || ""}\\${p.share_name}` : "")) },
+      { t: "IP / porta", v: (p) => p.host_address || p.port_name || "—" },
+      { t: "Local", v: (p) => p.location || "—" },
+      { t: "Duplex padrão", v: (p) => DUPLEX[p.duplex_default] || p.duplex_default || "—" },
+      { t: "Status", v: (p) => (p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—") },
       { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !isAdmin() });
         c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
       { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },

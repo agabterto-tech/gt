@@ -81,6 +81,17 @@ class Printer(Base):
     cost_color: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Inventário enviado pelo agente (Get-Printer / Get-PrintConfiguration / Get-PrinterPort)
+    driver: Mapped[str | None] = mapped_column(String(255))
+    port_name: Mapped[str | None] = mapped_column(String(255))
+    host_address: Mapped[str | None] = mapped_column(String(255))
+    share_name: Mapped[str | None] = mapped_column(String(255))
+    shared: Mapped[bool | None] = mapped_column(Boolean)
+    comment: Mapped[str | None] = mapped_column(String(255))
+    color_capable: Mapped[bool | None] = mapped_column(Boolean)
+    duplex_default: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str | None] = mapped_column(String(64))
+    inventory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     server: Mapped[PrintServer] = relationship(back_populates="printers")
 

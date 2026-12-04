@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import PrintJob, Printer, PrintServer, User
-from app.schemas import AgentJob
+from app.schemas import AgentJob, AgentPrinter
 from app.services.pricing import job_cost
 
 HIDDEN_DOCUMENT = "[oculto]"
@@ -94,3 +94,25 @@ def ingest_jobs(db: Session, server: PrintServer, jobs: list[AgentJob], settings
     server.last_seen_at = datetime.now(UTC)
     db.commit()
     return accepted, len(jobs) - accepted
+
+
+def sync_inventory(db: Session, server: PrintServer, printers: list[AgentPrinter]) -> int:
+    """Atualiza o inventário das impressoras do servidor. Preserva tarifas e ajustes manuais."""
+    existing = {p.name: p for p in db.scalars(select(Printer).where(Printer.server_id == server.id))}
+    now = datetime.now(UTC)
+    for item in printers:
+        name = item.name.strip()
+        printer = existing.get(name)
+        if printer is None:
+            printer = Printer(server_id=server.id, name=name, is_color=bool(item.color_capable))
+            db.add(printer)
+            existing[name] = printer
+        for field in ("driver", "port_name", "host_address", "share_name", "shared", "comment",
+                      "color_capable", "duplex_default", "status"):
+            setattr(printer, field, getattr(item, field))
+        if item.location and not printer.location:
+            printer.location = item.location
+        printer.inventory_at = now
+    server.last_seen_at = now
+    db.commit()
+    return len(printers)
