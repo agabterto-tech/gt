@@ -14,7 +14,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^https://')][string]$ApiUrl,
-    [Parameter(Mandatory)][string]$ApiKey,
+    [Parameter(Mandatory)][ValidatePattern('^blt_[A-Za-z0-9_-]{20,}$')][string]$ApiKey,
     [switch]$ImportHistory,          # envia também os eventos já existentes no log
     [int]$IntervalMinutes = 1,
     [int]$LogSizeMB = 256,
@@ -25,6 +25,18 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 $LogName = 'Microsoft-Windows-PrintService/Operational'
 $TaskName = 'Bilhetador Agent'
+
+Write-Host '0/5 Validando conexão e chave com o servidor central...'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+try {
+    Invoke-RestMethod -Uri ($ApiUrl.TrimEnd('/') + '/api/v1/agent/heartbeat') -Method Post `
+        -Headers @{ 'X-Agent-Key' = $ApiKey } -ContentType 'application/json' -Body '{}' -TimeoutSec 20 | Out-Null
+} catch {
+    $code = $null
+    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    if ($code -eq 401) { throw 'Chave recusada pelo servidor central. Gere uma nova em Servidores > Gerar nova chave e cole-a inteira.' }
+    throw "Não foi possível falar com $ApiUrl : $($_.Exception.Message)"
+}
 
 Write-Host '1/5 Habilitando o log PrintService/Operational...'
 $maxBytes = [long]$LogSizeMB * 1MB
