@@ -137,3 +137,8 @@ def test_add_missing_columns_on_legacy_table(db):
         conn.execute(text("ALTER TABLE printers DROP COLUMN driver"))
     init_db()
     assert "driver" in {c["name"] for c in inspect(get_engine()).get_columns("printers")}
+
+
+def test_agent_scripts_are_downloadable(client):
+    r = client.get("/agent/Install-Agent.ps1")
+    assert r.status_code == 200 and "Install-Agent" in r.text

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Agente coletor do Bilhetador para servidores de impressão Windows (Server 2016+).
 

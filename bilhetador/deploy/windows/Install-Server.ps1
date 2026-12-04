@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Instala o servidor central do Bilhetador (painel + API) no Windows 10/11 ou Windows Server 2016+,
     sem Docker.

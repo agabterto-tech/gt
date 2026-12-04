@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Instala o agente do Bilhetador em um servidor de impressão.
 

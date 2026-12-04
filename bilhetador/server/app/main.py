@@ -11,6 +11,9 @@ from app.db import init_db
 from app.routers import admin, agent, auth, reports
 
 STATIC = Path(__file__).parent / "static"
+# Contêiner: /app/agent; repositório: bilhetador/agent
+AGENT_DIR = next((p for p in (Path(__file__).parents[1] / "agent", Path(__file__).parents[2] / "agent") if p.is_dir()),
+                 Path(__file__).parents[1] / "agent")
 VERSION = "1.0.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -58,6 +61,8 @@ def healthz() -> dict:
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+# Scripts públicos (sem segredos): a chave do agente é informada na instalação
+app.mount("/agent", StaticFiles(directory=AGENT_DIR, check_dir=False), name="agent")
 
 
 @app.get("/", include_in_schema=False)

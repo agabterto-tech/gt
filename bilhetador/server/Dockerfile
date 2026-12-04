@@ -2,9 +2,11 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY requirements.txt .
+COPY server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app ./app
+COPY server/app ./app
+# Scripts do agente servidos em /agent/ para download direto nos servidores de impressão
+COPY agent ./agent
 
 RUN useradd --system --uid 10001 bilhetador
 USER bilhetador

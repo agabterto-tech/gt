@@ -58,10 +58,14 @@ um para administradores e outro para consulta. Use `ldaps://`.
 ### 2. Agente em cada servidor de impressão (Windows Server 2016)
 
 1. No painel, em **Servidores**, cadastre `PRINTSRV01` (por exemplo) e copie a chave exibida.
-2. No servidor de impressão, como Administrador:
+2. No servidor de impressão, no PowerShell como Administrador, baixe os scripts direto do Bilhetador e instale:
 
 ```powershell
-cd C:\caminho\bilhetador\agent
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+New-Item -ItemType Directory C:\Temp\bilhetador -Force | Out-Null; cd C:\Temp\bilhetador
+foreach ($f in 'Install-Agent.ps1','Bilhetador-Agent.ps1') {
+  Invoke-WebRequest "https://bilhetador.empresa.local/agent/$f" -OutFile $f -UseBasicParsing }
+Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_...
 # -ImportHistory envia também o que já existe no log
 ```
