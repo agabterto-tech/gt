@@ -1,0 +1,784 @@
+/* Bilhetador — SPA sem dependências externas. Todo conteúdo dinâmico é inserido via textContent (sem innerHTML). */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const state = { me: null, start: null, end: null, view: "painel" };
+const fmtInt = new Intl.NumberFormat("pt-BR");
+const fmtPct = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmtMonth = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" });
+const monthLabel = (ym) => fmtMonth.format(new Date(`${ym}-15T12:00:00`));
+const fmtMoney = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const fmtDateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ROLES = { admin: "Administrador", viewer: "Consulta" };
+
+/* ---------- utilidades DOM ---------- */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v; // via CSSOM: compatível com CSP sem 'unsafe-inline'
+    else if (k === "checked" || k === "disabled") el[k] = Boolean(v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+function s(tag, attrs = {}, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of children.flat()) if (c != null) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+const iso = (d) => d.toISOString().slice(0, 10);
+const localIso = (d) => iso(new Date(d.getTime() - d.getTimezoneOffset() * 60000));
+const money = (v) => fmtMoney.format(Number(v || 0));
+const int = (v) => fmtInt.format(Number(v || 0));
+const isAdmin = () => state.me?.role === "admin";
+
+function toast(msg, err = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast" + (err ? " err" : "");
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 4000);
+}
+
+/* ---------- API ---------- */
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401 && !path.includes("/auth/")) { showLogin(); throw new Error("Sessão expirada"); }
+  if (!res.ok) {
+    let msg = `Erro ${res.status}`;
+    try { const j = await res.json(); msg = typeof j.detail === "string" ? j.detail : msg; } catch { /* sem corpo */ }
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+const qs = (extra = {}) => new URLSearchParams({ start: state.start, end: state.end, ...clean(extra) }).toString();
+const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v != null));
+
+/* ---------- autenticação ---------- */
+function showLogin() { $("#shell").hidden = true; $("#login").hidden = false; $("#login-form input").focus(); }
+async function boot() {
+  try { state.me = await api("/api/v1/auth/me"); startApp(); } catch { showLogin(); }
+}
+$("#login-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  $("#login-error").textContent = "";
+  try {
+    state.me = await api("/api/v1/auth/login", { method: "POST", body: { username: f.get("username"), password: f.get("password") } });
+    e.target.reset();
+    startApp();
+  } catch (err) { $("#login-error").textContent = err.message; }
+});
+$("#logout")?.addEventListener("click", async () => { await api("/api/v1/auth/logout", { method: "POST" }); state.me = null; showLogin(); });
+
+function startApp() {
+  $("#login").hidden = true;
+  $("#shell").hidden = false;
+  $("#me-name").textContent = state.me.display_name;
+  $("#me-role").textContent = ROLES[state.me.role] || state.me.role;
+  $("#me-avatar").textContent = state.me.display_name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+  document.querySelectorAll("[data-admin]").forEach((el) => (el.hidden = !isAdmin()));
+  if (!state.start) setRange("month");
+  route();
+  refreshBadge(); setInterval(refreshBadge, 120000);
+}
+async function refreshBadge() {
+  try {
+    const a = await api("/api/v1/alerts");
+    const b = $("#badge-alerts"), n = a.critical + a.warning;
+    b.hidden = !n; b.textContent = n; b.style.background = a.critical ? "#d6103f" : "#e8710a";
+  } catch { /* sem permissão ou offline */ }
+}
+
+/* ---------- período ---------- */
+function setRange(kind) {
+  const now = new Date();
+  let a = new Date(now), b = new Date(now);
+  if (kind === "7d") a.setDate(now.getDate() - 6);
+  if (kind === "month") a = new Date(now.getFullYear(), now.getMonth(), 1);
+  if (kind === "prev") { a = new Date(now.getFullYear(), now.getMonth() - 1, 1); b = new Date(now.getFullYear(), now.getMonth(), 0); }
+  state.start = localIso(a); state.end = localIso(b);
+  $("#start").value = state.start; $("#end").value = state.end;
+  document.querySelectorAll("[data-range]").forEach((x) => x.classList.toggle("active", x.dataset.range === kind));
+}
+document.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("click", () => { setRange(b.dataset.range); render(); }));
+["start", "end"].forEach((id) => $("#" + id).addEventListener("change", () => {
+  state.start = $("#start").value; state.end = $("#end").value;
+  document.querySelectorAll("[data-range]").forEach((x) => x.classList.remove("active"));
+  render();
+}));
+
+/* ---------- roteamento ---------- */
+const VIEWS = {
+  painel: { title: "Painel de impressão", eyebrow: "Visão geral", period: true, render: viewDashboard },
+  extrato: { title: "Extrato de impressões", eyebrow: "Trabalhos", period: true, render: viewJobs },
+  relatorios: { title: "Relatórios", eyebrow: "Análise", period: true, render: viewReports },
+  cotas: { title: "Cotas do mês", eyebrow: "Controle", period: false, render: viewQuotas },
+  impressoras: { title: "Impressoras e tarifas", eyebrow: "Cadastros", period: false, render: viewPrinters },
+  usuarios: { title: "Usuários", eyebrow: "Cadastros", period: false, render: viewUsers },
+  usuario: { title: "Usuário", eyebrow: "Cadastros", period: false, nav: "usuarios", render: viewUserDetail },
+  insumos: { title: "Insumos", eyebrow: "Suprimentos", period: false, render: viewSupplies },
+  alertas: { title: "Alertas", eyebrow: "Suprimentos", period: false, render: viewAlerts },
+  setores: { title: "Setores e centros de custo", eyebrow: "Cadastros", period: false, render: viewDepartments },
+  servidores: { title: "Servidores de impressão", eyebrow: "Coleta", period: false, render: viewServers },
+  auditoria: { title: "Auditoria", eyebrow: "Segurança", period: false, render: viewAudit },
+};
+window.addEventListener("hashchange", route);
+function route() {
+  const [name, param] = (location.hash.slice(1) || "painel").split("/");
+  state.view = VIEWS[name] ? name : "painel";
+  state.param = param;
+  const active = VIEWS[state.view].nav || state.view;
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === active));
+  document.querySelector("#shell").classList.remove("nav-open");
+  render();
+}
+async function render() {
+  if (!state.me) return;
+  const v = VIEWS[state.view];
+  $("#view-title").textContent = v.title;
+  document.title = `${v.title} · Bilhetador`;
+  $("#view-eyebrow").textContent = v.eyebrow;
+  $("#period").hidden = !v.period;
+  const root = $("#view");
+  root.replaceChildren(h("div", { class: "grid kpis" }, ...Array.from({ length: 4 }, () => h("div", { class: "skeleton" }))));
+  try { root.replaceChildren(...[await v.render()].flat()); }
+  catch (err) { root.replaceChildren(h("div", { class: "card empty" }, err.message)); }
+}
+
+/* ---------- componentes ---------- */
+const card = (title, actions, ...body) => h("section", { class: "card" },
+  h("div", { class: "card-head" }, h("h2", {}, title), actions || null), ...body);
+
+function delta(cur, prev) {
+  if (!prev) return h("span", { class: "delta flat" }, "sem base de comparação");
+  const pct = ((cur - prev) / prev) * 100;
+  const cls = Math.abs(pct) < 1 ? "flat" : pct > 0 ? "up" : "down";
+  return h("span", { class: `delta ${cls}` }, `${pct > 0 ? "▲" : pct < 0 ? "▼" : "•"} ${fmtPct.format(Math.abs(pct))}% vs. período anterior`);
+}
+const kpi = (label, value, d, hero = false) => h("div", { class: "card kpi" + (hero ? " hero" : "") },
+  h("div", { class: "label" }, label), h("div", { class: "value num" }, value), d);
+
+function stackedBars(days) {
+  const W = 760, H = 260, P = { l: 44, r: 8, t: 12, b: 28 };
+  const max = Math.max(1, ...days.map((d) => d.pages));
+  const step = (W - P.l - P.r) / days.length;
+  const bw = Math.max(2, Math.min(26, step * 0.66));
+  const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
+  const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
+    "aria-label": "Páginas por dia, PB e colorido" });
+  for (let i = 0; i <= 4; i++) {
+    const v = (max / 4) * i, yy = y(v);
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e3ebe8", "stroke-dasharray": i ? "3 4" : "" }),
+      s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
+  }
+  const every = Math.ceil(days.length / 10);
+  days.forEach((d, i) => {
+    const x = P.l + i * step + (step - bw) / 2;
+    const g = s("g", {}, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.mono_pages)} PB, ${int(d.color_pages)} cor · ${money(d.cost)}`));
+    g.append(s("rect", { x, y: y(d.mono_pages), width: bw, height: Math.max(0, H - P.b - y(d.mono_pages)), rx: 3, fill: "#00995d" }));
+    if (d.color_pages) g.append(s("rect", { x, y: y(d.pages), width: bw, height: Math.max(0, y(d.mono_pages) - y(d.pages)), rx: 3, fill: "#b1d34b" }));
+    svg.append(g);
+    if (i % every === 0) svg.append(s("text", { x: x + bw / 2, y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
+  });
+  return svg;
+}
+
+function donut(mono, color) {
+  const total = mono + color || 1, R = 70, C = 2 * Math.PI * R, frac = color / total;
+  return s("svg", { viewBox: "0 0 200 200", width: 200, height: 200, role: "img", "aria-label": "Proporção PB e cor" },
+    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#00995d", "stroke-width": 26 }),
+    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#b1d34b", "stroke-width": 26,
+      "stroke-dasharray": `${frac * C} ${C}`, transform: "rotate(-90 100 100)", "stroke-linecap": frac ? "round" : "butt" }),
+    s("text", { x: 100, y: 100, "text-anchor": "middle", class: "donut-center" }, `${fmtPct.format(frac * 100)}%`),
+    s("text", { x: 100, y: 122, "text-anchor": "middle" }, "colorido"));
+}
+
+function rankList(rows, { sub, value = (r) => r.pages, fmt = (r) => `${int(r.pages)} pág · ${money(r.cost)}` } = {}) {
+  if (!rows.length) return h("p", { class: "empty" }, "Sem impressões no período.");
+  const max = Math.max(...rows.map(value), 1);
+  return h("ol", { class: "rank" }, rows.map((r) => h("li", {},
+    h("div", {}, h("div", { class: "name", title: r.name }, r.name), sub ? h("div", { class: "sub" }, sub(r) || "—") : null),
+    h("div", { class: "num" }, fmt(r)),
+    h("div", { class: "bar" }, h("span", { style: `width:${(100 * value(r)) / max}%` })))));
+}
+
+function table(cols, rows, empty = "Nenhum registro.") {
+  if (!rows.length) return h("p", { class: "empty" }, empty);
+  const label = (c) => (typeof c.t === "string" ? c.t : "");
+  return h("div", { class: "table-wrap" }, h("table", { class: "stack" },
+    h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.r ? "r" : "" }, c.t)))),
+    h("tbody", {}, rows.map((row) => h("tr", {}, cols.map((c) =>
+      h("td", { class: [c.r ? "r num" : "", c.cls || ""].join(" "), "data-label": label(c) }, c.v(row))))))));
+}
+const pill = (cls, text) => h("span", { class: `pill ${cls}` }, text);
+const QUOTA_LABEL = { ok: "Dentro", alerta: "Atenção", excedida: "Excedida", sem_cota: "Sem cota" };
+const DUPLEX = { OneSided: "Simplex", TwoSidedLongEdge: "Frente e verso", TwoSidedShortEdge: "Frente e verso (borda curta)" };
+const PSTATUS = { Normal: "Normal", Offline: "Offline", Error: "Erro", PaperJam: "Papel atolado", PaperOut: "Sem papel", TonerLow: "Toner baixo", NoToner: "Sem toner", Paused: "Pausada" };
+const download = (path) => { location.href = path; };
+
+function usageCell(used, quota) {
+  if (!quota) return h("span", { class: "muted" }, `${int(used)} pág.`);
+  const pct = (100 * used) / quota;
+  const st = pct >= 100 ? "excedida" : pct >= 80 ? "alerta" : "ok";
+  return h("div", { class: "usage" }, h("div", { class: "small num" }, `${int(used)} de ${int(quota)} (${fmtPct.format(pct)}%)`),
+    h("div", { class: `bar ${st}` }, h("span", { style: `width:${Math.min(100, pct)}%` })));
+}
+
+function openModal(title, fields, { submit = "Salvar", onSubmit, danger = false, intro = null } = {}) {
+  const err = h("p", { class: "form-error", role: "alert" });
+  const inputs = {};
+  const rows = fields.map((f) => {
+    let input;
+    if (f.type === "select") {
+      input = h("select", { name: f.name }, f.options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(f.value ?? "") }, l)));
+    } else if (f.type === "textarea") {
+      input = h("textarea", { name: f.name, rows: 3, maxlength: f.max }, f.value ?? "");
+    } else if (f.type === "checkbox") {
+      input = h("input", { type: "checkbox", name: f.name, checked: !!f.value });
+    } else {
+      input = h("input", { name: f.name, type: f.type || "text", value: f.value ?? "", required: f.required, placeholder: f.placeholder,
+        maxlength: f.max, min: f.min, step: f.step, pattern: f.pattern, inputmode: f.inputmode, autocomplete: "off", disabled: f.disabled });
+    }
+    inputs[f.name] = input;
+    if (f.type === "checkbox") return h("label", { class: "check" }, input, h("span", {}, f.label, f.hint ? h("small", { class: "hint" }, f.hint) : null));
+    return h("label", {}, f.label, input, f.hint ? h("small", { class: "hint" }, f.hint) : null);
+  });
+  const dlg = h("dialog", { class: "modal" });
+  const form = h("form", { class: "modal-body", onsubmit: async (e) => {
+    e.preventDefault();
+    const values = {};
+    for (const f of fields) {
+      const el = inputs[f.name];
+      values[f.name] = f.type === "checkbox" ? el.checked : f.type === "number" ? (el.value === "" ? null : Number(el.value)) : (el.value.trim() || null);
+      if (f.type === "select") values[f.name] = el.value === "" ? null : el.value;
+    }
+    const btn = form.querySelector("button.btn:not([type=button])");
+    btn.disabled = true; err.textContent = "";
+    try { await onSubmit(values); dlg.close(); }
+    catch (er) { err.textContent = er.message; btn.disabled = false; }
+  } },
+  h("h2", {}, title), intro ? h("p", { class: "muted" }, intro) : null, ...rows, err,
+  h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancelar"),
+    h("button", { class: `btn ${danger ? "danger" : "primary"}` }, submit)));
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  const first = form.querySelector("input:not([type=checkbox]):not([disabled]), select, textarea");
+  if (first) first.focus();
+}
+const confirmBox = (title, intro, submit, onYes, danger = false) => openModal(title, [], { submit, intro, danger, onSubmit: onYes });
+
+const deptOptions = (depts, none = "Sem setor") => [["", none], ...depts.map((d) => [d.id, d.name])];
+
+/* ---------- telas ---------- */
+async function viewDashboard() {
+  const d = await api(`/api/v1/dashboard?${qs()}`);
+  const k = d.kpis, p = d.previous;
+  return [
+    h("div", { class: "grid kpis" },
+      kpi("Páginas impressas", int(k.pages), delta(k.pages, p.pages), true),
+      kpi("Custo estimado", money(k.cost), delta(Number(k.cost), Number(p.cost))),
+      kpi("Trabalhos", int(k.jobs), delta(k.jobs, p.jobs)),
+      kpi("Usuários ativos", int(k.active_users), h("span", { class: "delta flat" }, `${int(k.active_printers)} impressoras em uso`))),
+    h("div", { class: "grid two" },
+      card("Páginas por dia", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"),
+        h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)),
+      card("Composição", null, h("div", { class: "donut-wrap" }, donut(k.mono_pages, k.color_pages),
+        h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), `${int(k.mono_pages)} PB`),
+          h("span", {}, h("i", { style: "background:#b1d34b" }), `${int(k.color_pages)} cor`))))),
+    h("div", { class: "grid three" },
+      card("Top usuários", null, rankList(d.top_users, { sub: (r) => r.detail })),
+      card("Top setores", null, rankList(d.top_departments, { sub: (r) => r.detail && `CC ${r.detail}` })),
+      card("Top impressoras", null, rankList(d.top_printers, { sub: (r) => r.detail }))),
+    card("Saúde da coleta", null, h("div", { class: "servers" }, d.servers.length ? d.servers.map((sv) => h("div", { class: "server" },
+      h("span", { class: "dot" + (sv.online ? " on" : "") }),
+      h("div", {}, h("strong", {}, sv.name), h("span", {}, `Agente ${sv.agent_version || "?"} · último contato ${sv.last_seen_at ? fmtDateTime.format(new Date(sv.last_seen_at)) : "nunca"}`)),
+      pill(sv.online ? "online" : "offline", sv.online ? "Online" : "Sem contato"))) : h("p", { class: "empty" }, "Nenhum servidor cadastrado."))),
+  ];
+}
+
+async function viewJobs() {
+  const filters = { q: "", color: "", page: 1 };
+  const body = h("div");
+  const search = h("input", { type: "search", placeholder: "Usuário, impressora ou documento", "aria-label": "Buscar" });
+  const color = h("select", { "aria-label": "Tipo" }, h("option", { value: "" }, "PB e cor"), h("option", { value: "false" }, "Somente PB"), h("option", { value: "true" }, "Somente cor"));
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { filters.q = search.value; filters.page = 1; load(); }, 300); });
+  color.addEventListener("change", () => { filters.color = color.value; filters.page = 1; load(); });
+  async function load() {
+    const data = await api(`/api/v1/jobs?${qs({ q: filters.q, color: filters.color, page: filters.page, page_size: 50 })}`);
+    const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+    body.replaceChildren(table([
+      { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
+      { t: "Usuário", v: (j) => h("div", {}, h("strong", {}, j.display_name || j.username), h("div", { class: "muted small" }, j.username)) },
+      { t: "Setor", v: (j) => j.department || "—" },
+      { t: "Impressora", v: (j) => h("div", {}, j.printer, h("div", { class: "muted small" }, j.server)) },
+      { t: "Documento", cls: "doc", v: (j) => j.document || "—" },
+      { t: "Págs × cóp.", r: true, v: (j) => `${j.pages} × ${j.copies}` },
+      { t: "Total", r: true, v: (j) => int(j.total_pages) },
+      { t: "Tipo", v: (j) => (j.color ? pill("cor", "Cor") : pill("neutral", "PB")) },
+      { t: "Custo", r: true, v: (j) => money(j.cost) },
+    ], data.items, "Nenhuma impressão encontrada no período."),
+    h("div", { class: "pager" }, h("span", {}, `${int(data.total)} trabalhos · página ${data.page} de ${pages}`),
+      h("div", { class: "toolbar" },
+        h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { filters.page--; load(); } }, "Anterior"),
+        h("button", { class: "btn sm", disabled: data.page >= pages, onclick: () => { filters.page++; load(); } }, "Próxima"))));
+  }
+  await load();
+  return card("Trabalhos impressos", h("div", { class: "toolbar" }, search, color,
+    h("button", { class: "btn primary sm", onclick: () => download(`/api/v1/jobs/export?${qs({ q: filters.q, color: filters.color })}`) }, "Exportar CSV")), body);
+}
+
+async function viewReports() {
+  const kinds = [["department", "Por setor / centro de custo"], ["user", "Por usuário"], ["printer", "Por impressora"], ["server", "Por servidor"]];
+  const results = await Promise.all(kinds.map(([k]) => api(`/api/v1/reports/${k}?${qs()}`)));
+  return kinds.map(([k, title], i) => card(title,
+    h("button", { class: "btn sm", onclick: () => download(`/api/v1/reports/${k}?${qs({ fmt: "csv" })}`) }, "Exportar CSV"),
+    table([
+      { t: "Nome", v: (r) => r.name },
+      { t: k === "printer" ? "Servidor" : k === "department" ? "Centro de custo" : "Detalhe", v: (r) => r.detail || "—" },
+      { t: "Trabalhos", r: true, v: (r) => int(r.jobs) },
+      { t: "Páginas", r: true, v: (r) => int(r.pages) },
+      { t: "Cor", r: true, v: (r) => int(r.color_pages) },
+      { t: "Custo", r: true, v: (r) => money(r.cost) },
+    ], results[i].rows.slice(0, 50), "Sem impressões no período.")));
+}
+
+async function viewQuotas() {
+  const q = await api("/api/v1/quotas");
+  const quotaCol = (r) => (r.quota ? h("div", { style: "min-width:180px" }, h("div", { class: "small num" }, `${int(r.used)} de ${int(r.quota)} (${fmtPct.format(r.pct)}%)`),
+    h("div", { class: `bar ${r.status}` }, h("span", { style: `width:${Math.min(100, r.pct)}%` }))) : h("span", { class: "muted" }, `${int(r.used)} páginas`));
+  return [
+    card(`Setores · ${monthLabel(q.month)}`, null, table([
+      { t: "Setor", v: (r) => r.name }, { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
+    ], q.departments)),
+    card(`Usuários · ${monthLabel(q.month)}`, h("span", { class: "muted small" }, "Cotas são definidas em Usuários e Setores"), table([
+      { t: "Usuário", v: (r) => h("div", {}, h("strong", {}, r.display_name || r.username), h("div", { class: "muted small" }, r.username)) },
+      { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
+    ], q.users.slice(0, 200), "Nenhum consumo no mês.")),
+  ];
+}
+
+function numInput(value, onSave, { step = "1", placeholder = "" } = {}) {
+  const input = h("input", { type: "number", min: "0", step, value: value ?? "", placeholder, disabled: !isAdmin() });
+  input.addEventListener("change", async () => {
+    try { await onSave(input.value === "" ? null : input.value); toast("Alteração salva."); }
+    catch (err) { toast(err.message, true); }
+  });
+  return input;
+}
+
+async function viewPrinters() {
+  const [printers, servers, defaults] = await Promise.all([api("/api/v1/printers"), api("/api/v1/servers"), api("/api/v1/pricing/defaults")]);
+  const srv = Object.fromEntries(servers.map((x) => [x.id, x.name]));
+  const patch = (id, body) => api(`/api/v1/printers/${id}`, { method: "PATCH", body });
+  return card("Impressoras descobertas", h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor (vazio = padrão)`),
+    table([
+      { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário")) },
+      { t: "Servidor", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, p.share_name ? `\\\\${srv[p.server_id] || ""}\\${p.share_name}` : "")) },
+      { t: "IP / porta", v: (p) => p.host_address || p.port_name || "—" },
+      { t: "Local", v: (p) => p.location || "—" },
+      { t: "Duplex padrão", v: (p) => DUPLEX[p.duplex_default] || p.duplex_default || "—" },
+      { t: "Status", v: (p) => (p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—") },
+      { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !isAdmin() });
+        c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
+      { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },
+      { t: "R$/pág cor", v: (p) => numInput(p.cost_color, (v) => patch(p.id, { cost_color: v }), { step: "0.01", placeholder: defaults.cost_color }) },
+    ], printers, "As impressoras aparecem automaticamente após a primeira impressão coletada."),
+    h("p", { class: "muted small" }, "Novas tarifas valem para impressões futuras; o histórico mantém o custo da época."));
+}
+
+const USER_FIELDS = (u, depts, creating) => [
+  ...(creating ? [{ name: "username", label: "Login (usuário de rede)", required: true, max: 128, pattern: "[A-Za-z0-9._@\\-]+", hint: "Igual ao usuário do Windows (ex.: nome.sobrenome)" }] : []),
+  { name: "display_name", label: "Nome completo", value: u?.display_name, max: 255 },
+  { name: "email", label: "E-mail", type: "email", value: u?.email, max: 255 },
+  { name: "department_id", label: "Setor", type: "select", value: u?.department_id, options: deptOptions(depts) },
+  { name: "cost_center", label: "Centro de custo", value: u?.cost_center, max: 64 },
+  { name: "id_number", label: "Matrícula / cartão", value: u?.id_number, max: 64 },
+  { name: "monthly_page_quota", label: "Cota mensal (páginas)", type: "number", min: 0, step: 1, value: u?.monthly_page_quota, hint: "Vazio = sem cota individual" },
+  { name: "notes", label: "Observações", type: "textarea", value: u?.notes, max: 512 },
+  { name: "restricted", label: "Usuário restrito", type: "checkbox", value: u?.restricted, hint: "Marca quem só deve imprimir com saldo (bloqueio em tempo real na fase 2)" },
+  { name: "active", label: "Ativo", type: "checkbox", value: u ? u.active : true },
+];
+const userBody = (v) => ({ ...v, department_id: v.department_id == null ? null : Number(v.department_id) });
+
+function userModal(u, depts, done) {
+  const creating = !u;
+  openModal(creating ? "Novo usuário" : `Editar ${u.display_name || u.username}`, USER_FIELDS(u, depts, creating), {
+    submit: creating ? "Criar usuário" : "Salvar",
+    onSubmit: async (v) => {
+      if (creating) await api("/api/v1/users", { method: "POST", body: userBody(v) });
+      else await api(`/api/v1/users/${u.id}`, { method: "PATCH", body: userBody(v) });
+      toast(creating ? "Usuário criado." : "Usuário atualizado.");
+      done();
+    },
+  });
+}
+
+function importModal(done) {
+  const fileInput = h("input", { type: "file", accept: ".csv,text/csv" });
+  openModal("Importar usuários (CSV)", [
+    { name: "csv", label: "Conteúdo CSV", type: "textarea", max: 5000000, hint: "Cole aqui ou escolha um arquivo abaixo. Colunas: usuario, nome, email, setor, centro_custo, cota, credito (separador ; ou ,)" },
+    { name: "update_existing", label: "Atualizar usuários que já existem", type: "checkbox", value: true },
+  ], { submit: "Importar", onSubmit: async (v) => {
+    if (!v.csv) throw new Error("Cole o conteúdo ou escolha um arquivo CSV.");
+    const r = await api("/api/v1/users/import", { method: "POST", body: { csv: v.csv, update_existing: v.update_existing } });
+    toast(`${r.created} criados, ${r.updated} atualizados${r.errors.length ? `, ${r.errors.length} com erro (${r.errors[0]})` : ""}.`, r.errors.length > 0);
+    done();
+  } });
+  const dlg = document.querySelector("dialog.modal");
+  const area = dlg.querySelector("textarea");
+  fileInput.addEventListener("change", async () => { if (fileInput.files[0]) area.value = await fileInput.files[0].text(); });
+  area.after(fileInput);
+}
+
+const BULK_ACTIONS = [
+  ["set_quota", "Definir cota mensal"], ["clear_quota", "Remover cota"], ["set_department", "Mudar de setor"],
+  ["add_credit", "Lançar crédito / débito"], ["activate", "Ativar"], ["deactivate", "Desativar"],
+  ["set_restricted", "Marcar como restrito"], ["clear_restricted", "Remover restrição"],
+];
+
+async function viewUsers() {
+  const depts = await api("/api/v1/departments");
+  const st = { q: "", department_id: "", active: "", quota: "", sort: "username", page: 1 };
+  const selected = new Set();
+  const body = h("div");
+  const bulkCount = h("strong");
+  const bulkSelect = h("select", { "aria-label": "Ação em lote" }, BULK_ACTIONS.map(([v, l]) => h("option", { value: v }, l)));
+  const bulkBar = h("div", { class: "bulkbar", hidden: true }, bulkCount, bulkSelect,
+    h("button", { class: "btn primary sm", onclick: () => runBulk() }, "Aplicar"),
+    h("button", { class: "btn sm", onclick: () => { selected.clear(); load(); } }, "Limpar seleção"));
+  const syncBar = () => { bulkBar.hidden = selected.size === 0; bulkCount.textContent = `${int(selected.size)} selecionado(s)`; };
+  const params = (extra = {}) => new URLSearchParams(clean({ ...st, ...extra }));
+
+  const search = h("input", { type: "search", placeholder: "Nome, login, e-mail ou matrícula", "aria-label": "Buscar" });
+  const sel = (name, label, options) => {
+    const el = h("select", { "aria-label": label }, options.map(([v, l]) => h("option", { value: v }, l)));
+    el.addEventListener("change", () => { st[name] = el.value; st.page = 1; load(); });
+    return el;
+  };
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { st.q = search.value; st.page = 1; load(); }, 300); });
+
+  async function runBulk() {
+    const action = bulkSelect.value, ids = [...selected];
+    const send = (value, comment) => api("/api/v1/users/bulk", { method: "POST", body: { ids, action, value: value == null ? null : String(value), comment } })
+      .then((r) => { toast(`${r.affected} usuário(s) atualizado(s).`); selected.clear(); load(); });
+    const label = BULK_ACTIONS.find(([v]) => v === action)[1];
+    if (action === "set_quota") openModal(label, [{ name: "v", label: "Cota mensal (páginas)", type: "number", min: 0, step: 1, required: true }], { onSubmit: (v) => send(v.v) });
+    else if (action === "set_department") openModal(label, [{ name: "v", label: "Setor", type: "select", options: deptOptions(depts).slice(1) }], { onSubmit: (v) => send(v.v) });
+    else if (action === "add_credit") openModal(label, [
+      { name: "v", label: "Valor (R$)", type: "number", step: 0.01, required: true, hint: "Use valor negativo para debitar" },
+      { name: "c", label: "Motivo", max: 255 }], { onSubmit: (v) => send(v.v, v.c) });
+    else confirmBox(label, `Aplicar a ${int(ids.length)} usuário(s)?`, "Confirmar", () => send(null));
+  }
+
+  async function selectAllFiltered(total) {
+    for (let p = 1; p <= Math.ceil(total / 500); p++) (await api(`/api/v1/users?${params({ page: p, page_size: 500 })}`)).items.forEach((u) => selected.add(u.id));
+    load();
+  }
+
+  async function load() {
+    const data = await api(`/api/v1/users?${params({ page_size: 50 })}`);
+    const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+    const allOnPage = data.items.length > 0 && data.items.every((u) => selected.has(u.id));
+    const check = (checked, onChange) => { const c = h("input", { type: "checkbox", checked, "aria-label": "Selecionar" }); c.addEventListener("change", () => onChange(c.checked)); return c; };
+    body.replaceChildren(table([
+      { t: check(allOnPage, (on) => { data.items.forEach((u) => (on ? selected.add(u.id) : selected.delete(u.id))); load(); }), cls: "sel", v: (u) => check(selected.has(u.id), (on) => { on ? selected.add(u.id) : selected.delete(u.id); syncBar(); }) },
+      { t: "Usuário", v: (u) => h("div", {}, h("a", { class: "ulink", href: `#usuario/${u.id}` }, u.display_name || u.username),
+        h("div", { class: "muted small" }, u.username, !u.active ? pill("neutral", "Inativo") : null, u.restricted ? pill("alerta", "Restrito") : null)) },
+      { t: "Setor", v: (u) => u.department || "—" },
+      { t: "Uso no mês", v: (u) => usageCell(u.month_pages, u.monthly_page_quota) },
+      { t: "Custo", r: true, v: (u) => money(u.month_cost) },
+      { t: "Saldo", r: true, v: (u) => (u.balance == null ? h("span", { class: "muted" }, "—") : h("span", { class: Number(u.balance) < 0 ? "neg" : "" }, money(u.balance))) },
+      { t: "", cls: "actions", v: (u) => (isAdmin() ? h("button", { class: "btn sm", onclick: () => userModal(u, depts, load) }, "Editar") : null) },
+    ], data.items, "Nenhum usuário encontrado."),
+    h("div", { class: "pager" }, h("span", {}, `${int(data.total)} usuários · página ${data.page} de ${pages}`,
+      isAdmin() && data.total > data.items.length && selected.size < data.total
+        ? h("button", { class: "linkbtn", onclick: () => selectAllFiltered(data.total) }, `Selecionar os ${int(data.total)} do filtro`) : null),
+    h("div", { class: "toolbar" },
+      h("button", { class: "btn sm", disabled: st.page <= 1, onclick: () => { st.page--; load(); } }, "Anterior"),
+      h("button", { class: "btn sm", disabled: st.page >= pages, onclick: () => { st.page++; load(); } }, "Próxima"))));
+    syncBar();
+  }
+  await load();
+
+  const adminButtons = isAdmin() ? [
+    h("button", { class: "btn primary sm", onclick: () => userModal(null, depts, load) }, "Novo usuário"),
+    h("button", { class: "btn sm", onclick: () => importModal(load) }, "Importar CSV"),
+    h("button", { class: "btn sm", onclick: async (e) => {
+      e.target.disabled = true;
+      try { const r = await api("/api/v1/ad/sync", { method: "POST" }); toast(`AD sincronizado: ${r.created} novos, ${r.updated} atualizados, ${r.disabled} desativados.`); load(); }
+      catch (err) { toast(err.message, true); } finally { e.target.disabled = false; }
+    } }, "Sincronizar AD"),
+  ] : [];
+  return [
+    card("Usuários", h("div", { class: "toolbar" }, ...adminButtons,
+      h("button", { class: "btn sm", onclick: () => download("/api/v1/users/export") }, "Exportar CSV")),
+    h("div", { class: "filters" }, search,
+      sel("department_id", "Setor", [["", "Todos os setores"], ["0", "Sem setor"], ...depts.map((d) => [d.id, d.name])]),
+      sel("active", "Situação", [["", "Ativos e inativos"], ["true", "Somente ativos"], ["false", "Somente inativos"]]),
+      sel("quota", "Cota", [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"], ["exceeded", "Cota excedida"]]),
+      sel("sort", "Ordenar", [["username", "Ordenar: login"], ["name", "Ordenar: nome"], ["pages", "Ordenar: mais páginas"], ["cost", "Ordenar: maior custo"]])),
+    bulkBar, body),
+  ];
+}
+
+async function viewUserDetail() {
+  const id = Number(state.param);
+  if (!id) throw new Error("Usuário inválido.");
+  const [d, depts] = await Promise.all([api(`/api/v1/users/${id}`), api("/api/v1/departments")]);
+  const u = d.user, m = d.month;
+  const quota = u.monthly_page_quota || null;
+  const reload = () => render();
+  const initials = (u.display_name || u.username).split(/[\s.]+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+  const info = (label, value) => h("div", { class: "info" }, h("span", { class: "muted small" }, label), h("strong", {}, value || "—"));
+
+  const actions = isAdmin() ? h("div", { class: "toolbar" },
+    h("button", { class: "btn primary sm", onclick: () => userModal(u, depts, reload) }, "Editar"),
+    h("button", { class: "btn sm", onclick: () => openModal("Lançar crédito ou débito", [
+      { name: "amount", label: "Valor (R$)", type: "number", step: 0.01, required: true, hint: "Positivo adiciona saldo, negativo debita" },
+      { name: "comment", label: "Motivo", max: 255 }], {
+      submit: "Lançar", onSubmit: async (v) => { await api(`/api/v1/users/${id}/adjust`, { method: "POST", body: v }); toast("Saldo atualizado."); reload(); } }) }, "Ajustar saldo"),
+    h("button", { class: "btn sm", onclick: () => confirmBox(u.active ? "Desativar usuário" : "Ativar usuário",
+      u.active ? "O usuário continua no histórico, mas deixa de aparecer como ativo." : "O usuário volta a ficar ativo.", "Confirmar",
+      async () => { await api(`/api/v1/users/${id}`, { method: "PATCH", body: { active: !u.active } }); reload(); }) }, u.active ? "Desativar" : "Ativar"),
+    h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir usuário", "Só é possível excluir quem não tem impressões. Caso contrário, desative.", "Excluir",
+      async () => { await api(`/api/v1/users/${id}`, { method: "DELETE" }); toast("Usuário excluído."); location.hash = "#usuarios"; }, true) }, "Excluir")) : null;
+
+  return [
+    h("a", { class: "back", href: "#usuarios" }, "← Voltar para usuários"),
+    h("section", { class: "card" },
+      h("div", { class: "user-head" }, h("div", { class: "avatar lg" }, initials),
+        h("div", { class: "grow" }, h("h2", {}, u.display_name || u.username),
+          h("div", { class: "muted" }, u.username, " ", u.active ? pill("online", "Ativo") : pill("neutral", "Inativo"), " ",
+            u.restricted ? pill("alerta", "Restrito") : null, " ", pill("neutral", { ad: "AD", manual: "Manual", auto: "Automático" }[u.source] || u.source))),
+        actions),
+      h("div", { class: "info-grid" }, info("E-mail", u.email), info("Setor", u.department), info("Centro de custo", u.cost_center),
+        info("Matrícula / cartão", u.id_number), info("Cota do setor", u.quota_department ? `${int(u.quota_department)} pág./mês` : null), info("Observações", u.notes))),
+    h("div", { class: "grid kpis" },
+      kpi("Páginas no mês", int(m.pages), h("span", { class: "delta flat" }, `${int(m.jobs)} trabalhos`), true),
+      kpi("Custo no mês", money(m.cost), h("span", { class: "delta flat" }, `${int(m.color_pages)} páginas coloridas`)),
+      kpi("Cota mensal", quota ? `${fmtPct.format((100 * m.pages) / quota)}%` : "Sem cota", h("span", { class: "delta flat" }, quota ? `${int(m.pages)} de ${int(quota)} páginas` : "Defina em Editar")),
+      kpi("Saldo", u.balance == null ? "—" : money(u.balance), h("span", { class: "delta flat" }, u.balance == null ? "Sem créditos lançados" : "Créditos menos impressões"))),
+    h("div", { class: "grid two" },
+      card("Páginas por dia (30 dias)", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"), h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)),
+      card("Impressoras mais usadas", null, rankList(d.top_printers, { sub: (r) => r.detail }))),
+    card("Últimas impressões", null, table([
+      { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
+      { t: "Impressora", v: (j) => h("div", {}, j.printer, h("div", { class: "muted small" }, j.server)) },
+      { t: "Documento", cls: "doc", v: (j) => j.document || "—" },
+      { t: "Páginas", r: true, v: (j) => int(j.total_pages) },
+      { t: "Tipo", v: (j) => (j.color ? pill("cor", "Cor") : pill("neutral", "PB")) },
+      { t: "Custo", r: true, v: (j) => money(j.cost) },
+    ], d.recent_jobs, "Este usuário ainda não imprimiu.")),
+    card("Lançamentos de saldo", null, table([
+      { t: "Data", v: (t) => fmtDateTime.format(new Date(t.at)) },
+      { t: "Valor", r: true, v: (t) => h("span", { class: Number(t.amount) < 0 ? "neg" : "pos" }, money(t.amount)) },
+      { t: "Motivo", v: (t) => t.comment || "—" },
+      { t: "Por", v: (t) => t.actor },
+    ], d.transactions, "Nenhum lançamento. O saldo começa a valer no primeiro crédito.")),
+  ];
+}
+
+/* ---------- insumos e alertas ---------- */
+const SEV = { critico: "Crítico", atencao: "Atenção", ok: "Normal", desconhecido: "Sem leitura" };
+const SUPPLY_KINDS = [["toner", "Toner"], ["cilindro", "Cilindro / fotocondutor"], ["fusor", "Fusor"], ["residuo", "Caixa de resíduo"], ["tinta", "Tinta"], ["papel", "Papel"], ["outro", "Outro"]];
+const KIND_LABEL = Object.fromEntries(SUPPLY_KINDS);
+const TOPICS = [["insumos", "Toner nas impressoras"], ["estoque", "Estoque baixo"], ["cotas", "Cotas"], ["servidores", "Servidores sem contato"], ["impressoras", "Impressoras com problema"]];
+const SWATCH = { preto: "#1f2a28", ciano: "#00a3d9", magenta: "#d6006e", amarelo: "#ffcb08" };
+
+function supplyMeter(s) {
+  const pct = s.level_pct;
+  return h("div", { class: `meter ${s.severity}` }, h("div", { class: "meter-top" },
+    h("span", { class: "swatch", style: s.color ? `background:${SWATCH[s.color] || "#999"}` : "" }),
+    h("span", { class: "meter-name" }, s.name), h("strong", { class: "num" }, pct == null ? "—" : `${pct}%`)),
+  h("div", { class: "meter-bar" }, h("span", { style: `width:${pct ?? 0}%` })));
+}
+
+async function viewSupplies() {
+  const [levels, items, moves, printers] = await Promise.all([api("/api/v1/supplies/levels"), api("/api/v1/supplies/items"),
+    api("/api/v1/supplies/movements?limit=30"), api("/api/v1/printers")]);
+  const reload = () => render();
+  const crit = levels.filter((l) => l.severity === "critico").length;
+  const warn = levels.filter((l) => l.severity === "atencao").length;
+  const low = items.filter((i) => i.active && i.severity !== "ok").length;
+  const byPrinter = new Map();
+  for (const l of levels) { if (!byPrinter.has(l.printer_id)) byPrinter.set(l.printer_id, { ...l, list: [] }); byPrinter.get(l.printer_id).list.push(l); }
+  const printerCards = [...byPrinter.values()].map((p) => {
+    const worst = p.list.some((x) => x.severity === "critico") ? "critico" : p.list.some((x) => x.severity === "atencao") ? "atencao" : "ok";
+    return h("div", { class: `pcard ${worst}` }, h("div", { class: "pcard-head" }, h("div", {}, h("strong", {}, p.printer), h("span", { class: "muted small" }, [p.location, p.server].filter(Boolean).join(" · "))),
+      pill(`sev-${worst}`, SEV[worst])), ...p.list.map(supplyMeter));
+  });
+  const itemEditor = (it) => openModal(it ? `Editar ${it.name}` : "Novo item de estoque", [
+    { name: "name", label: "Nome", value: it?.name, required: true, max: 128, placeholder: "Toner HP 26A" },
+    { name: "kind", label: "Tipo", type: "select", options: SUPPLY_KINDS, value: it?.kind || "toner" },
+    { name: "compatible_models", label: "Modelos compatíveis", value: it?.compatible_models, max: 255 },
+    { name: "unit", label: "Unidade", value: it?.unit || "un", required: true, max: 16 },
+    ...(it ? [] : [{ name: "quantity", label: "Quantidade inicial", type: "number", min: 0, step: 1, value: 0 }]),
+    { name: "min_quantity", label: "Estoque mínimo (gera alerta)", type: "number", min: 0, step: 1, value: it?.min_quantity ?? 1 },
+    { name: "unit_cost", label: "Custo unitário (R$)", type: "number", min: 0, step: "0.01", value: it?.unit_cost },
+    ...(it ? [{ name: "active", label: "Item ativo", type: "checkbox", value: it.active }] : []),
+  ], { onSubmit: async (v) => {
+    const body = { ...v, quantity: v.quantity ?? 0, min_quantity: v.min_quantity ?? 0 };
+    if (!it) delete body.active;
+    await api(it ? `/api/v1/supplies/items/${it.id}` : "/api/v1/supplies/items", { method: it ? "PATCH" : "POST", body });
+    toast("Item salvo."); reload();
+  } });
+  const move = (it, sign) => openModal(`${sign > 0 ? "Entrada" : "Saída"} · ${it.name}`, [
+    { name: "quantity", label: `Quantidade (${it.unit})`, type: "number", min: 1, step: 1, required: true, hint: `Saldo atual: ${int(it.quantity)} ${it.unit}` },
+    ...(sign < 0 ? [{ name: "printer_id", label: "Impressora que recebeu (opcional)", type: "select", options: [["", "—"], ...printers.map((p) => [p.id, p.name])] }] : []),
+    { name: "comment", label: "Observação", max: 255, placeholder: sign > 0 ? "Nota fiscal / fornecedor" : "Chamado / motivo" },
+  ], { submit: sign > 0 ? "Registrar entrada" : "Registrar saída", onSubmit: async (v) => {
+    await api(`/api/v1/supplies/items/${it.id}/movements`, { method: "POST", body: { quantity: sign * v.quantity, printer_id: v.printer_id ? Number(v.printer_id) : null, comment: v.comment } });
+    toast("Movimentação registrada."); reload();
+  } });
+  return [
+    h("div", { class: "grid kpis" },
+      kpi("Toner crítico", int(crit), h("span", { class: "delta flat" }, "nível abaixo do limite crítico")),
+      kpi("Toner em atenção", int(warn), h("span", { class: "delta flat" }, "nível baixo")),
+      kpi("Itens com estoque baixo", int(low), h("span", { class: "delta flat" }, "no almoxarifado")),
+      kpi("Impressoras monitoradas", int(byPrinter.size), h("span", { class: "delta flat" }, "com leitura SNMP"))),
+    card("Níveis nas impressoras", null, printerCards.length ? h("div", { class: "pgrid" }, ...printerCards)
+      : h("p", { class: "empty" }, "Nenhuma leitura ainda. O agente 1.2 consulta o toner por SNMP a cada hora; verifique se a impressora responde SNMP e a comunidade configurada.")),
+    card("Estoque", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => itemEditor(null) }, "Novo item") : null, table([
+      { t: "Item", v: (i) => h("div", {}, h("strong", {}, i.name), i.active ? null : h("span", { class: "muted small" }, " (inativo)"), h("div", { class: "muted small" }, i.compatible_models || "")) },
+      { t: "Tipo", v: (i) => KIND_LABEL[i.kind] || i.kind },
+      { t: "Saldo", r: true, v: (i) => `${int(i.quantity)} ${i.unit}` },
+      { t: "Mínimo", r: true, v: (i) => int(i.min_quantity) },
+      { t: "Situação", v: (i) => pill(`sev-${i.severity}`, i.quantity <= 0 ? "Zerado" : SEV[i.severity]) },
+      { t: "", cls: "actions", v: (i) => (isAdmin() ? h("div", { class: "toolbar" },
+        h("button", { class: "btn sm", onclick: () => move(i, 1) }, "Entrada"),
+        h("button", { class: "btn sm", onclick: () => move(i, -1) }, "Saída"),
+        h("button", { class: "btn sm", onclick: () => itemEditor(i) }, "Editar"),
+        h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir item", `Excluir "${i.name}"?`, "Excluir", async () => {
+          await api(`/api/v1/supplies/items/${i.id}`, { method: "DELETE" }); toast("Item excluído."); reload(); }, true) }, "Excluir")) : null) },
+    ], items, "Nenhum item cadastrado. Cadastre toners e peças para acompanhar o estoque.")),
+    card("Últimas movimentações", null, table([
+      { t: "Quando", v: (m) => fmtDateTime.format(new Date(m.at)) },
+      { t: "Item", v: (m) => m.item },
+      { t: "Qtd.", r: true, v: (m) => h("strong", { class: m.quantity > 0 ? "pos" : "neg" }, `${m.quantity > 0 ? "+" : ""}${m.quantity} ${m.unit}`) },
+      { t: "Impressora", v: (m) => m.printer || "—" },
+      { t: "Observação", v: (m) => m.comment || "—" },
+      { t: "Por", v: (m) => m.actor },
+    ], moves, "Nenhuma movimentação.")),
+  ];
+}
+
+async function viewAlerts() {
+  const [a, recipients] = await Promise.all([api("/api/v1/alerts"), api("/api/v1/alerts/recipients")]);
+  const reload = () => render();
+  const recipientEditor = (r) => openModal(r ? `Editar ${r.email}` : "Novo destinatário", [
+    { name: "email", label: "E-mail", type: "email", value: r?.email, required: true, max: 255, disabled: !!r },
+    { name: "name", label: "Nome", value: r?.name, max: 128 },
+    ...TOPICS.map(([k, l]) => ({ name: `t_${k}`, label: l, type: "checkbox", value: r ? r.topics.includes(k) : true })),
+    { name: "active", label: "Recebe e-mails", type: "checkbox", value: r ? r.active : true },
+  ], { onSubmit: async (v) => {
+    const topics = TOPICS.map(([k]) => k).filter((k) => v[`t_${k}`]);
+    const body = { name: v.name, topics, active: v.active };
+    if (!r) body.email = v.email;
+    await api(r ? `/api/v1/alerts/recipients/${r.id}` : "/api/v1/alerts/recipients", { method: r ? "PATCH" : "POST", body });
+    toast("Destinatário salvo."); reload();
+  } });
+  const act = async (path, okMsg, body) => {
+    try { const r = await api(path, { method: "POST", body }); toast(okMsg(r)); reload(); } catch (err) { toast(err.message, true); }
+  };
+  const banner = a.critical ? h("div", { class: "banner critico" }, h("strong", {}, `${a.critical} alerta(s) crítico(s)`), a.warning ? ` e ${a.warning} de atenção.` : ".")
+    : a.warning ? h("div", { class: "banner atencao" }, h("strong", {}, `${a.warning} alerta(s) de atenção.`))
+    : h("div", { class: "banner ok" }, h("strong", {}, "Tudo certo."), " Nenhum alerta ativo no momento.");
+  return [
+    banner,
+    h("div", { class: "alert-list" }, ...a.alerts.map((x) => h("article", { class: `alert-card ${x.severity}` },
+      h("div", { class: "alert-tag" }, SEV[x.severity]),
+      h("div", {}, h("strong", {}, x.title), h("p", {}, x.detail), x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 8).map((l) => h("li", {}, l))) : null)))),
+    card("E-mail de alertas", isAdmin() ? h("div", { class: "toolbar" },
+      h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
+      h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
+    h("p", {}, a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
+      h("span", { class: "muted small" }, a.smtp_configured ? `Servidor ${a.smtp_host}. ` : "Defina BILHETADOR_SMTP_HOST no .env para enviar e-mails. ",
+        `Limites de toner: atenção ≤ ${a.thresholds.warn}%, crítico ≤ ${a.thresholds.crit}%.`))),
+    card("Destinatários", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null, table([
+      { t: "E-mail", v: (r) => h("div", {}, h("strong", {}, r.email), h("div", { class: "muted small" }, r.name || "")) },
+      { t: "Assuntos", v: (r) => r.topics.map((k) => TOPICS.find((t) => t[0] === k)?.[1] || k).join(", ") || "—" },
+      { t: "Situação", v: (r) => pill(r.active ? "sev-ok" : "sev-desconhecido", r.active ? "Ativo" : "Pausado") },
+      { t: "", cls: "actions", v: (r) => (isAdmin() ? h("div", { class: "toolbar" },
+        h("button", { class: "btn sm", onclick: () => recipientEditor(r) }, "Editar"),
+        h("button", { class: "btn danger sm", onclick: () => confirmBox("Remover destinatário", `Remover ${r.email}?`, "Remover", async () => {
+          await api(`/api/v1/alerts/recipients/${r.id}`, { method: "DELETE" }); toast("Removido."); reload(); }, true) }, "Remover")) : null) },
+    ], recipients, "Nenhum destinatário. Cadastre quem deve receber os alertas por e-mail.")),
+  ];
+}
+
+async function viewDepartments() {
+  const depts = await api("/api/v1/departments");
+  const reload = () => render();
+  const editor = (d) => openModal(d ? `Editar ${d.name}` : "Novo setor", [
+    { name: "name", label: "Nome do setor", value: d?.name, required: true, max: 128 },
+    { name: "cost_center", label: "Centro de custo", value: d?.cost_center, max: 64 },
+    { name: "monthly_page_quota", label: "Cota mensal do setor (páginas)", type: "number", min: 0, step: 1, value: d?.monthly_page_quota, hint: "Vazio = sem cota" },
+  ], { onSubmit: async (v) => {
+    await api(d ? `/api/v1/departments/${d.id}` : "/api/v1/departments", { method: d ? "PATCH" : "POST", body: v });
+    toast("Setor salvo."); reload();
+  } });
+  return card("Setores", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo setor") : null, table([
+    { t: "Setor", v: (d) => h("strong", {}, d.name) },
+    { t: "Centro de custo", v: (d) => d.cost_center || "—" },
+    { t: "Cota mensal (pág.)", r: true, v: (d) => (d.monthly_page_quota ? int(d.monthly_page_quota) : h("span", { class: "muted" }, "sem cota")) },
+    { t: "", cls: "actions", v: (d) => (isAdmin() ? h("div", { class: "toolbar" },
+      h("button", { class: "btn sm", onclick: () => editor(d) }, "Editar"),
+      h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir setor", `Excluir "${d.name}"? Os usuários ficam sem setor.`, "Excluir",
+        async () => { await api(`/api/v1/departments/${d.id}`, { method: "DELETE" }); toast("Setor excluído."); reload(); }, true) }, "Excluir")) : null) },
+  ], depts, "Nenhum setor. Eles são importados do AD ou criados aqui."));
+}
+
+async function viewServers() {
+  const servers = await api("/api/v1/servers");
+  const keyArea = h("div");
+  const showKey = (r) => keyArea.replaceChildren(h("div", { class: "card", style: "box-shadow:none;border:1px solid var(--linha)" },
+    h("p", {}, h("strong", {}, `Chave do agente para ${r.name}`), " · copie agora, ela não será exibida novamente."),
+    h("div", { class: "keybox" }, r.api_key)));
+  const form = isAdmin() ? h("form", { class: "toolbar", onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try { const r = await api("/api/v1/servers", { method: "POST", body: { name: f.get("name"), description: f.get("description") || null } }); render(); setTimeout(() => showKey(r), 50); }
+    catch (err) { toast(err.message, true); }
+  } }, h("input", { name: "name", placeholder: "PRINTSRV01", required: true, pattern: "[A-Za-z0-9._\\-]+" }),
+    h("input", { name: "description", placeholder: "Descrição" }), h("button", { class: "btn primary sm" }, "Cadastrar servidor")) : null;
+  const root = card("Servidores com agente", form, table([
+    { t: "Servidor", v: (x) => h("strong", {}, x.name) },
+    { t: "Descrição", v: (x) => x.description || "—" },
+    { t: "Agente", v: (x) => x.agent_version || "—" },
+    { t: "Último contato", v: (x) => (x.last_seen_at ? fmtDateTime.format(new Date(x.last_seen_at)) : "nunca") },
+    { t: "", v: (x) => (isAdmin() ? h("button", { class: "btn sm", onclick: async () => {
+      try { showKey(await api(`/api/v1/servers/${x.id}/rotate-key`, { method: "POST" })); } catch (err) { toast(err.message, true); }
+    } }, "Gerar nova chave") : null) },
+  ], servers), keyArea);
+  return root;
+}
+
+async function viewAudit() {
+  const rows = await api("/api/v1/audit?limit=300");
+  return card("Últimos eventos", null, table([
+    { t: "Quando", v: (r) => fmtDateTime.format(new Date(r.at)) },
+    { t: "Quem", v: (r) => r.actor }, { t: "Ação", v: (r) => r.action }, { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
+  ], rows));
+}
+
+$("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));
+$("#scrim")?.addEventListener("click", () => $("#shell").classList.remove("nav-open"));
+boot();
