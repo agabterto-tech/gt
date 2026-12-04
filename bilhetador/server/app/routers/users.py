@@ -42,7 +42,8 @@ def _check_department(db: Session, department_id: int | None) -> None:
 
 
 def _list_query(q: str | None, department_id: int | None, active: bool | None, quota: str | None,
-                start, end):
+                start, end, restricted: bool | None = None, source: str | None = None,
+                min_pages: int | None = None, max_pages: int | None = None):
     lo, hi = local_range(start, end)
     usage = (select(PrintJob.user_id.label("user_id"), func.sum(PrintJob.total_pages).label("pages"),
                     func.sum(PrintJob.cost).label("cost"))
@@ -68,17 +69,30 @@ def _list_query(q: str | None, department_id: int | None, active: bool | None, q
         stmt = stmt.where(User.monthly_page_quota.is_(None))
     elif quota == "exceeded":
         stmt = stmt.where(User.monthly_page_quota.is_not(None), pages >= User.monthly_page_quota)
+    elif quota == "nearing":
+        stmt = stmt.where(User.monthly_page_quota.is_not(None), pages >= User.monthly_page_quota * 0.8,
+                          pages < User.monthly_page_quota)
+    if restricted is not None:
+        stmt = stmt.where(User.restricted.is_(restricted))
+    if source:
+        stmt = stmt.where(User.source == source)
+    if min_pages is not None:
+        stmt = stmt.where(pages >= min_pages)
+    if max_pages is not None:
+        stmt = stmt.where(pages <= max_pages)
     return stmt, pages, cost
 
 
 @router.get("", response_model=Page[UserListItem])
 def list_users(q: str | None = Query(None, max_length=100), department_id: int | None = None,
-               active: bool | None = None, quota: str | None = Query(None, pattern="^(with|without|exceeded)$"),
+               active: bool | None = None, quota: str | None = Query(None, pattern="^(with|without|exceeded|nearing)$"),
+               restricted: bool | None = None, source: str | None = Query(None, pattern="^(auto|ad|manual)$"),
+               min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
                sort: str = Query("username", pattern="^(username|name|pages|cost)$"),
                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
                db: Session = Depends(get_db), _: Principal = Depends(current_principal)):
     start, end = month_bounds(today_local())
-    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end)
+    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     order = {"username": User.username, "name": func.lower(func.coalesce(User.display_name, User.username)),
              "pages": pages.desc(), "cost": cost.desc()}[sort]

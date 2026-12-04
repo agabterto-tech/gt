@@ -241,21 +241,6 @@ dialog.modal::backdrop { background: rgba(6, 63, 57, .55); backdrop-filter: blur
   .login-card { padding: 40px 24px; }
 }
 @media (max-width: 720px) {
-  /* tabelas viram cartões: cada linha empilha "rótulo: valor" */
-  .table-wrap { overflow: visible; margin: 0; }
-  table.stack, table.stack tbody { display: block; }
-  table.stack thead { display: none; }
-  table.stack tr { display: block; padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--linha); border-radius: 14px; background: #fff; }
-  table.stack td { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 6px 0; border: 0;
-    white-space: normal; text-align: right; overflow-wrap: anywhere; }
-  table.stack td::before { content: attr(data-label); flex: none; font-size: 11px; font-weight: 700; letter-spacing: .05em;
-    text-transform: uppercase; color: var(--muted); text-align: left; }
-  table.stack td[data-label=""]::before { display: none; }
-  table.stack td.sel { width: auto; justify-content: flex-start; padding-bottom: 0; }
-  table.stack td.actions { justify-content: flex-end; border-top: 1px solid var(--linha); margin-top: 6px; padding-top: 10px; }
-  table.stack td.doc { max-width: none; }
-  table.stack td > div { text-align: right; }
-  table.stack td input[type=number] { width: 110px; }
   .usage { min-width: 0; width: 60%; }
   .kpis { grid-template-columns: 1fr 1fr; gap: 12px; }
   .kpi .value { font-size: 22px; }
@@ -297,3 +282,43 @@ dialog.modal::backdrop { background: rgba(6, 63, 57, .55); backdrop-filter: blur
 .nav-badge { margin-left: 8px; background: #d6103f; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 11px; }
 .alert-list + .card, .card + .card { margin-top: 18px; }
 @media (max-width: 640px) { .alert-card { flex-direction: column; gap: 8px; } .pgrid { grid-template-columns: 1fr; } }
+
+/* ---------- barra de filtros ---------- */
+.fbar { background: var(--superficie); border-radius: var(--raio); box-shadow: var(--sombra); padding: 14px 16px; margin-bottom: 18px; min-width: 0; }
+.fbar.on { box-shadow: var(--sombra), inset 4px 0 0 var(--verde); }
+.fbar-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.ftoggle { display: none; }
+.fcount { background: var(--verde); color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 11px; margin-left: 6px; }
+.fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.fbar label.f { gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); min-width: 0; }
+.fbar label.f.wide { grid-column: span 2; }
+.fbar input, .fbar select { width: 100%; min-width: 0; font-size: 14px; text-overflow: ellipsis; }
+.fresult { display: grid; gap: 18px; min-width: 0; }
+.fresult > .card + .card { margin-top: 0; }
+@media (max-width: 720px) {
+  .fbar { padding: 10px 12px; }
+  .ftoggle { display: inline-flex; align-items: center; }
+  .fgrid { display: none; grid-template-columns: 1fr; }
+  .fbar.open .fgrid { display: grid; }
+  .fbar label.f.wide { grid-column: auto; }
+  .fbar-top .btn { flex: 1; justify-content: center; }
+}
+
+/* tabelas viram cartões em tablet e celular */
+@media (max-width: 1000px) {
+  /* tabelas viram cartões: cada linha empilha "rótulo: valor" */
+  .table-wrap { overflow: visible; margin: 0; }
+  table.stack, table.stack tbody { display: block; }
+  table.stack thead { display: none; }
+  table.stack tr { display: block; padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--linha); border-radius: 14px; background: #fff; }
+  table.stack td { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 6px 0; border: 0;
+    white-space: normal; text-align: right; overflow-wrap: anywhere; }
+  table.stack td::before { content: attr(data-label); flex: none; font-size: 11px; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; color: var(--muted); text-align: left; }
+  table.stack td[data-label=""]::before { display: none; }
+  table.stack td.sel { width: auto; justify-content: flex-start; padding-bottom: 0; }
+  table.stack td.actions { justify-content: flex-end; border-top: 1px solid var(--linha); margin-top: 6px; padding-top: 10px; }
+  table.stack td.doc { max-width: none; }
+  table.stack td > div { text-align: right; }
+  table.stack td input[type=number] { width: 110px; }
+}

@@ -120,6 +120,80 @@ document.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("cli
   render();
 }));
 
+
+/* ---------- filtros reutilizáveis ---------- */
+const FS = {};                          // estado de filtros por tela (persiste durante a sessão)
+const fs = (name) => (FS[name] ||= {});
+let LK = null;                          // listas de apoio (impressoras, servidores, setores)
+async function lookups() {
+  if (!LK) {
+    const [printers, servers, departments] = await Promise.all([api("/api/v1/printers"), api("/api/v1/servers"), api("/api/v1/departments")]);
+    LK = { printers, servers, departments };
+  }
+  return LK;
+}
+const norm = (v) => String(v ?? "").toLowerCase();
+const has = (hay, needle) => !needle || norm(hay).includes(norm(needle));
+const opt = (all, list) => [["", all], ...list];
+
+function fbar(defs, st, change) {
+  const els = {};
+  const badge = h("b", { class: "fcount", hidden: true });
+  const count = () => defs.filter((d) => !d.sort && st[d.key] !== "" && st[d.key] != null && String(st[d.key]) !== String(d.def ?? "")).length;
+  const sync = () => { const n = count(); badge.hidden = !n; badge.textContent = n; bar.classList.toggle("on", n > 0); };
+  const fire = () => { st.page = 1; sync(); change(); };
+  const fields = defs.map((d) => {
+    let el;
+    if (d.type === "select") {
+      el = h("select", { "aria-label": d.label }, d.options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(st[d.key] ?? d.def ?? "") }, l)));
+      el.addEventListener("change", () => { st[d.key] = el.value; fire(); });
+    } else {
+      el = h("input", { type: d.type || "search", value: st[d.key] ?? "", placeholder: d.placeholder || "", min: d.min, step: d.step, inputmode: d.type === "number" ? "numeric" : null, "aria-label": d.label, autocomplete: "off" });
+      let t;
+      const go = () => { st[d.key] = el.value.trim(); fire(); };
+      el.addEventListener("input", () => { clearTimeout(t); t = setTimeout(go, d.type === "date" ? 0 : 300); });
+    }
+    if (st[d.key] === undefined && d.def !== undefined) st[d.key] = d.def;
+    els[d.key] = el;
+    return h("label", { class: "f" + (d.wide ? " wide" : "") }, h("span", {}, d.label), el);
+  });
+  const toggle = h("button", { type: "button", class: "btn sm ftoggle", "aria-expanded": "false", onclick: () => {
+    const open = bar.classList.toggle("open"); toggle.setAttribute("aria-expanded", String(open)); } }, "Filtros", badge);
+  const clear = h("button", { type: "button", class: "btn sm fclear", onclick: () => {
+    for (const d of defs) { st[d.key] = d.def ?? ""; els[d.key].value = d.def ?? ""; }
+    fire(); } }, "Limpar filtros");
+  const bar = h("div", { class: "fbar" }, h("div", { class: "fbar-top" }, toggle, clear), h("div", { class: "fgrid" }, fields));
+  sync();
+  return bar;
+}
+
+async function withFilters(defs, st, build) {
+  const out = h("div", { class: "fresult" });
+  let seq = 0;
+  const load = async () => {
+    const mine = ++seq;
+    try { const nodes = await build(st); if (mine === seq) out.replaceChildren(...[nodes].flat()); }
+    catch (err) { if (mine === seq) out.replaceChildren(h("div", { class: "card empty" }, err.message)); }
+  };
+  await load();
+  return [fbar(defs, st, load), out];
+}
+
+const JF_KEYS = ["department_id", "server_id", "printer_id", "color", "duplex", "min_pages", "max_pages", "document", "client_host"];
+const jobParams = (st, extra = []) => Object.fromEntries([...JF_KEYS, ...extra].map((k) => [k, st[k]]));
+const jobDefs = (lk, extra = []) => [
+  ...extra,
+  { key: "department_id", label: "Setor", type: "select", options: opt("Todos os setores", lk.departments.map((d) => [d.id, d.name])) },
+  { key: "server_id", label: "Servidor", type: "select", options: opt("Todos os servidores", lk.servers.map((x) => [x.id, x.name])) },
+  { key: "printer_id", label: "Impressora", type: "select", options: opt("Todas as impressoras", lk.printers.map((p) => [p.id, p.name])) },
+  { key: "color", label: "Cor", type: "select", options: [["", "PB e cor"], ["false", "Somente PB"], ["true", "Somente cor"]] },
+  { key: "duplex", label: "Frente e verso", type: "select", options: [["", "Qualquer"], ["true", "Frente e verso"], ["false", "Um lado"]] },
+  { key: "min_pages", label: "Mín. de páginas", type: "number", min: 0, placeholder: "0" },
+  { key: "max_pages", label: "Máx. de páginas", type: "number", min: 0, placeholder: "sem limite" },
+  { key: "document", label: "Documento contém", placeholder: "nome do arquivo" },
+  { key: "client_host", label: "Estação", placeholder: "WS0001" },
+];
+
 /* ---------- roteamento ---------- */
 const VIEWS = {
   painel: { title: "Painel de impressão", eyebrow: "Visão geral", period: true, render: viewDashboard },
@@ -140,6 +214,7 @@ function route() {
   const [name, param] = (location.hash.slice(1) || "painel").split("/");
   state.view = VIEWS[name] ? name : "painel";
   state.param = param;
+  LK = null;
   const active = VIEWS[state.view].nav || state.view;
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === active));
   document.querySelector("#shell").classList.remove("nav-open");
@@ -287,7 +362,11 @@ const deptOptions = (depts, none = "Sem setor") => [["", none], ...depts.map((d)
 
 /* ---------- telas ---------- */
 async function viewDashboard() {
-  const d = await api(`/api/v1/dashboard?${qs()}`);
+  const lk = await lookups();
+  return withFilters(jobDefs(lk), fs("jobs"), dashboardBody);
+}
+async function dashboardBody(st) {
+  const d = await api(`/api/v1/dashboard?${qs(jobParams(st))}`);
   const k = d.kpis, p = d.previous;
   return [
     h("div", { class: "grid kpis" },
@@ -313,42 +392,46 @@ async function viewDashboard() {
 }
 
 async function viewJobs() {
-  const filters = { q: "", color: "", page: 1 };
-  const body = h("div");
-  const search = h("input", { type: "search", placeholder: "Usuário, impressora ou documento", "aria-label": "Buscar" });
-  const color = h("select", { "aria-label": "Tipo" }, h("option", { value: "" }, "PB e cor"), h("option", { value: "false" }, "Somente PB"), h("option", { value: "true" }, "Somente cor"));
-  let timer;
-  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { filters.q = search.value; filters.page = 1; load(); }, 300); });
-  color.addEventListener("change", () => { filters.color = color.value; filters.page = 1; load(); });
-  async function load() {
-    const data = await api(`/api/v1/jobs?${qs({ q: filters.q, color: filters.color, page: filters.page, page_size: 50 })}`);
+  const lk = await lookups();
+  const st = fs("jobs");
+  const defs = jobDefs(lk, [
+    { key: "q", label: "Buscar", placeholder: "Usuário, impressora ou documento", wide: true },
+    { key: "sort", label: "Ordenar por", type: "select", sort: true, def: "recent",
+      options: [["recent", "Mais recentes"], ["oldest", "Mais antigas"], ["pages", "Mais páginas"], ["cost", "Maior custo"]] },
+  ]);
+  const params = (extra = {}) => ({ ...jobParams(st, ["q", "sort"]), ...extra });
+  const build = async () => {
+    st.page ||= 1;
+    const data = await api(`/api/v1/jobs?${qs(params({ page: st.page, page_size: 50 }))}`);
     const pages = Math.max(1, Math.ceil(data.total / data.page_size));
-    body.replaceChildren(table([
-      { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
-      { t: "Usuário", v: (j) => h("div", {}, h("strong", {}, j.display_name || j.username), h("div", { class: "muted small" }, j.username)) },
-      { t: "Setor", v: (j) => j.department || "—" },
-      { t: "Impressora", v: (j) => h("div", {}, j.printer, h("div", { class: "muted small" }, j.server)) },
-      { t: "Documento", cls: "doc", v: (j) => j.document || "—" },
-      { t: "Págs × cóp.", r: true, v: (j) => `${j.pages} × ${j.copies}` },
-      { t: "Total", r: true, v: (j) => int(j.total_pages) },
-      { t: "Tipo", v: (j) => (j.color ? pill("cor", "Cor") : pill("neutral", "PB")) },
-      { t: "Custo", r: true, v: (j) => money(j.cost) },
-    ], data.items, "Nenhuma impressão encontrada no período."),
-    h("div", { class: "pager" }, h("span", {}, `${int(data.total)} trabalhos · página ${data.page} de ${pages}`),
-      h("div", { class: "toolbar" },
-        h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { filters.page--; load(); } }, "Anterior"),
-        h("button", { class: "btn sm", disabled: data.page >= pages, onclick: () => { filters.page++; load(); } }, "Próxima"))));
-  }
-  await load();
-  return card("Trabalhos impressos", h("div", { class: "toolbar" }, search, color,
-    h("button", { class: "btn primary sm", onclick: () => download(`/api/v1/jobs/export?${qs({ q: filters.q, color: filters.color })}`) }, "Exportar CSV")), body);
+    return card("Trabalhos impressos", h("button", { class: "btn primary sm", onclick: () => download(`/api/v1/jobs/export?${qs(params())}`) }, "Exportar CSV"),
+      table([
+        { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
+        { t: "Usuário", v: (j) => h("div", {}, h("strong", {}, j.display_name || j.username), h("div", { class: "muted small" }, [j.username, j.department].filter(Boolean).join(" · "))) },
+        { t: "Impressora", v: (j) => h("div", {}, j.printer, h("div", { class: "muted small" }, j.server)) },
+        { t: "Documento", cls: "doc", v: (j) => h("div", {}, j.document || "—", j.client_host ? h("div", { class: "muted small" }, `Estação ${j.client_host}`) : null) },
+        { t: "Páginas", r: true, v: (j) => h("div", {}, h("strong", {}, int(j.total_pages)), h("div", { class: "muted small" }, `${j.pages} × ${j.copies} cópia(s)`)) },
+        { t: "Tipo", v: (j) => h("div", {}, j.color ? pill("cor", "Cor") : pill("neutral", "PB"), j.duplex == null ? null : h("div", { class: "muted small" }, j.duplex ? "Frente e verso" : "Um lado")) },
+        { t: "Custo", r: true, v: (j) => money(j.cost) },
+      ], data.items, "Nenhuma impressão encontrada com esses filtros."),
+      h("div", { class: "pager" }, h("span", {}, `${int(data.total)} trabalhos · página ${data.page} de ${pages}`),
+        h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { st.page--; reloadJobs(); } }, "Anterior"),
+          h("button", { class: "btn sm", disabled: data.page >= pages, onclick: () => { st.page++; reloadJobs(); } }, "Próxima"))));
+  };
+  const reloadJobs = () => render();
+  return withFilters(defs, st, build);
 }
 
 async function viewReports() {
+  const lk = await lookups();
+  return withFilters(jobDefs(lk, [{ key: "rq", label: "Buscar nas tabelas", placeholder: "Nome, setor ou servidor", wide: true }]), fs("jobs"), reportsBody);
+}
+async function reportsBody(st) {
   const kinds = [["department", "Por setor / centro de custo"], ["user", "Por usuário"], ["printer", "Por impressora"], ["server", "Por servidor"]];
-  const results = await Promise.all(kinds.map(([k]) => api(`/api/v1/reports/${k}?${qs()}`)));
+  const results = await Promise.all(kinds.map(([k]) => api(`/api/v1/reports/${k}?${qs(jobParams(st))}`)));
   return kinds.map(([k, title], i) => card(title,
-    h("button", { class: "btn sm", onclick: () => download(`/api/v1/reports/${k}?${qs({ fmt: "csv" })}`) }, "Exportar CSV"),
+    h("button", { class: "btn sm", onclick: () => download(`/api/v1/reports/${k}?${qs({ ...jobParams(st), fmt: "csv" })}`) }, "Exportar CSV"),
     table([
       { t: "Nome", v: (r) => r.name },
       { t: k === "printer" ? "Servidor" : k === "department" ? "Centro de custo" : "Detalhe", v: (r) => r.detail || "—" },
@@ -356,22 +439,33 @@ async function viewReports() {
       { t: "Páginas", r: true, v: (r) => int(r.pages) },
       { t: "Cor", r: true, v: (r) => int(r.color_pages) },
       { t: "Custo", r: true, v: (r) => money(r.cost) },
-    ], results[i].rows.slice(0, 50), "Sem impressões no período.")));
+    ], results[i].rows.filter((r) => has(`${r.name} ${r.detail}`, st.rq)).slice(0, 50), "Sem impressões no período e filtros escolhidos.")));
 }
 
 async function viewQuotas() {
   const q = await api("/api/v1/quotas");
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Nome ou login", wide: true },
+    { key: "status", label: "Situação", type: "select", options: opt("Todas", Object.entries(QUOTA_LABEL)) },
+    { key: "scope", label: "Mostrar", type: "select", options: [["", "Setores e usuários"], ["dept", "Somente setores"], ["user", "Somente usuários"]] },
+    { key: "min_pct", label: "Consumo mínimo (%)", type: "number", min: 0, placeholder: "0" },
+  ];
+  return withFilters(defs, fs("cotas"), (st) => quotasBody(q, st));
+}
+function quotasBody(q, st) {
+  const ok = (r, name) => has(name, st.q) && (!st.status || r.status === st.status) && (st.min_pct === "" || st.min_pct == null || (r.pct ?? 0) >= Number(st.min_pct));
+  const depts = q.departments.filter((r) => ok(r, `${r.name}`)), users = q.users.filter((r) => ok(r, `${r.display_name} ${r.username}`));
   const quotaCol = (r) => (r.quota ? h("div", { style: "min-width:180px" }, h("div", { class: "small num" }, `${int(r.used)} de ${int(r.quota)} (${fmtPct.format(r.pct)}%)`),
     h("div", { class: `bar ${r.status}` }, h("span", { style: `width:${Math.min(100, r.pct)}%` }))) : h("span", { class: "muted" }, `${int(r.used)} páginas`));
   return [
-    card(`Setores · ${monthLabel(q.month)}`, null, table([
+    st.scope === "user" ? null : card(`Setores · ${monthLabel(q.month)}`, null, table([
       { t: "Setor", v: (r) => r.name }, { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
-    ], q.departments)),
-    card(`Usuários · ${monthLabel(q.month)}`, h("span", { class: "muted small" }, "Cotas são definidas em Usuários e Setores"), table([
+    ], depts, "Nenhum setor com esses filtros.")),
+    st.scope === "dept" ? null : card(`Usuários · ${monthLabel(q.month)}`, h("span", { class: "muted small" }, "Cotas são definidas em Usuários e Setores"), table([
       { t: "Usuário", v: (r) => h("div", {}, h("strong", {}, r.display_name || r.username), h("div", { class: "muted small" }, r.username)) },
       { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
-    ], q.users.slice(0, 200), "Nenhum consumo no mês.")),
-  ];
+    ], users.slice(0, 200), "Nenhum usuário com esses filtros.")),
+  ].filter(Boolean);
 }
 
 function numInput(value, onSave, { step = "1", placeholder = "" } = {}) {
@@ -387,19 +481,33 @@ async function viewPrinters() {
   const [printers, servers, defaults] = await Promise.all([api("/api/v1/printers"), api("/api/v1/servers"), api("/api/v1/pricing/defaults")]);
   const srv = Object.fromEntries(servers.map((x) => [x.id, x.name]));
   const patch = (id, body) => api(`/api/v1/printers/${id}`, { method: "PATCH", body });
-  return card("Impressoras descobertas", h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor (vazio = padrão)`),
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Nome, driver, IP, local ou compartilhamento", wide: true },
+    { key: "server_id", label: "Servidor", type: "select", options: opt("Todos os servidores", servers.map((x) => [x.id, x.name])) },
+    { key: "status", label: "Status", type: "select", options: opt("Todos", [...new Set(printers.map((p) => p.status).filter(Boolean))].map((v) => [v, PSTATUS[v] || v])) },
+    { key: "color", label: "Colorida", type: "select", options: [["", "Todas"], ["1", "Somente coloridas"], ["0", "Somente PB"]] },
+    { key: "shared", label: "Compartilhamento", type: "select", options: [["", "Todas"], ["1", "Compartilhadas"], ["0", "Não compartilhadas"]] },
+    { key: "tariff", label: "Tarifa", type: "select", options: [["", "Todas"], ["custom", "Tarifa própria"], ["default", "Tarifa padrão"]] },
+    { key: "active", label: "Situação", type: "select", def: "1", options: [["", "Ativas e inativas"], ["1", "Somente ativas"], ["0", "Somente inativas"]] },
+  ];
+  return withFilters(defs, fs("impressoras"), (st) => printersBody(printers.filter((p) =>
+    has([p.name, p.driver, p.host_address, p.port_name, p.location, p.share_name, p.comment].join(" "), st.q)
+    && (!st.server_id || p.server_id === Number(st.server_id)) && (!st.status || p.status === st.status)
+    && (!st.color || p.is_color === (st.color === "1")) && (!st.shared || !!p.shared === (st.shared === "1"))
+    && (!st.tariff || (st.tariff === "custom") === (p.cost_mono != null || p.cost_color != null))
+    && (!st.active || p.active !== false === (st.active === "1"))), srv, defaults, patch));
+}
+function printersBody(printers, srv, defaults, patch) {
+  return card(`Impressoras descobertas (${int(printers.length)})`, h("span", { class: "muted small" }, `Tarifa padrão: ${money(defaults.cost_mono)} PB · ${money(defaults.cost_color)} cor (vazio = padrão)`),
     table([
-      { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário")) },
-      { t: "Servidor", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, p.share_name ? `\\\\${srv[p.server_id] || ""}\\${p.share_name}` : "")) },
-      { t: "IP / porta", v: (p) => p.host_address || p.port_name || "—" },
-      { t: "Local", v: (p) => p.location || "—" },
-      { t: "Duplex padrão", v: (p) => DUPLEX[p.duplex_default] || p.duplex_default || "—" },
-      { t: "Status", v: (p) => (p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—") },
+      { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário"), p.location ? h("div", { class: "muted small" }, p.location) : null) },
+      { t: "Servidor / rede", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, [p.host_address || p.port_name, p.share_name && `\\\\${srv[p.server_id] || ""}\\${p.share_name}`].filter(Boolean).join(" · ") || "—")) },
+      { t: "Status", v: (p) => h("div", {}, p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—", h("div", { class: "muted small" }, DUPLEX[p.duplex_default] || p.duplex_default || "")) },
       { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !isAdmin() });
         c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
       { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },
       { t: "R$/pág cor", v: (p) => numInput(p.cost_color, (v) => patch(p.id, { cost_color: v }), { step: "0.01", placeholder: defaults.cost_color }) },
-    ], printers, "As impressoras aparecem automaticamente após a primeira impressão coletada."),
+    ], printers, "Nenhuma impressora com esses filtros. Elas aparecem automaticamente após a primeira impressão coletada."),
     h("p", { class: "muted small" }, "Novas tarifas valem para impressões futuras; o histórico mantém o custo da época."));
 }
 
@@ -455,7 +563,8 @@ const BULK_ACTIONS = [
 
 async function viewUsers() {
   const depts = await api("/api/v1/departments");
-  const st = { q: "", department_id: "", active: "", quota: "", sort: "username", page: 1 };
+  const st = Object.assign(fs("usuarios"), { page: 1 });
+  st.sort ||= "username";
   const selected = new Set();
   const body = h("div");
   const bulkCount = h("strong");
@@ -466,14 +575,18 @@ async function viewUsers() {
   const syncBar = () => { bulkBar.hidden = selected.size === 0; bulkCount.textContent = `${int(selected.size)} selecionado(s)`; };
   const params = (extra = {}) => new URLSearchParams(clean({ ...st, ...extra }));
 
-  const search = h("input", { type: "search", placeholder: "Nome, login, e-mail ou matrícula", "aria-label": "Buscar" });
-  const sel = (name, label, options) => {
-    const el = h("select", { "aria-label": label }, options.map(([v, l]) => h("option", { value: v }, l)));
-    el.addEventListener("change", () => { st[name] = el.value; st.page = 1; load(); });
-    return el;
-  };
-  let timer;
-  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { st.q = search.value; st.page = 1; load(); }, 300); });
+  const userDefs = [
+    { key: "q", label: "Buscar", placeholder: "Nome, login, e-mail ou matrícula", wide: true },
+    { key: "department_id", label: "Setor", type: "select", options: [["", "Todos os setores"], ["0", "Sem setor"], ...depts.map((d) => [d.id, d.name])] },
+    { key: "active", label: "Situação", type: "select", options: [["", "Ativos e inativos"], ["true", "Somente ativos"], ["false", "Somente inativos"]] },
+    { key: "quota", label: "Cota", type: "select", options: [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"], ["nearing", "Perto da cota (80%+)"], ["exceeded", "Cota excedida"]] },
+    { key: "restricted", label: "Restrição", type: "select", options: [["", "Todos"], ["true", "Restritos"], ["false", "Não restritos"]] },
+    { key: "source", label: "Origem", type: "select", options: [["", "Todas"], ["ad", "Active Directory"], ["manual", "Manual"], ["auto", "Criado pela coleta"]] },
+    { key: "min_pages", label: "Mín. de págs. no mês", type: "number", min: 0, placeholder: "0" },
+    { key: "max_pages", label: "Máx. de págs. no mês", type: "number", min: 0, placeholder: "sem limite" },
+    { key: "sort", label: "Ordenar por", type: "select", sort: true, options: [["username", "Login"], ["name", "Nome"], ["pages", "Mais páginas"], ["cost", "Maior custo"]] },
+  ];
+  const filterBarUsers = fbar(userDefs, st, () => load());
 
   async function runBulk() {
     const action = bulkSelect.value, ids = [...selected];
@@ -530,12 +643,7 @@ async function viewUsers() {
   return [
     card("Usuários", h("div", { class: "toolbar" }, ...adminButtons,
       h("button", { class: "btn sm", onclick: () => download("/api/v1/users/export") }, "Exportar CSV")),
-    h("div", { class: "filters" }, search,
-      sel("department_id", "Setor", [["", "Todos os setores"], ["0", "Sem setor"], ...depts.map((d) => [d.id, d.name])]),
-      sel("active", "Situação", [["", "Ativos e inativos"], ["true", "Somente ativos"], ["false", "Somente inativos"]]),
-      sel("quota", "Cota", [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"], ["exceeded", "Cota excedida"]]),
-      sel("sort", "Ordenar", [["username", "Ordenar: login"], ["name", "Ordenar: nome"], ["pages", "Ordenar: mais páginas"], ["cost", "Ordenar: maior custo"]])),
-    bulkBar, body),
+    filterBarUsers, bulkBar, body),
   ];
 }
 
@@ -612,9 +720,26 @@ function supplyMeter(s) {
 }
 
 async function viewSupplies() {
-  const [levels, items, moves, printers] = await Promise.all([api("/api/v1/supplies/levels"), api("/api/v1/supplies/items"),
+  const [levels0, items0, moves0, printers] = await Promise.all([api("/api/v1/supplies/levels"), api("/api/v1/supplies/items"),
     api("/api/v1/supplies/movements?limit=30"), api("/api/v1/printers")]);
   const reload = () => render();
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Impressora, item, local ou observação", wide: true },
+    { key: "severity", label: "Nível do toner", type: "select", options: opt("Todos", [["critico", "Crítico"], ["atencao", "Atenção"], ["ok", "Normal"], ["desconhecido", "Sem leitura"]]) },
+    { key: "kind", label: "Tipo de insumo", type: "select", options: opt("Todos", SUPPLY_KINDS) },
+    { key: "server", label: "Servidor", type: "select", options: opt("Todos", [...new Set(levels0.map((l) => l.server))].sort().map((v) => [v, v])) },
+    { key: "color", label: "Cor", type: "select", options: opt("Todas", [["preto", "Preto"], ["ciano", "Ciano"], ["magenta", "Magenta"], ["amarelo", "Amarelo"]]) },
+    { key: "stock", label: "Estoque", type: "select", options: opt("Todos", [["critico", "Zerado"], ["atencao", "Abaixo do mínimo"], ["ok", "Normal"]]) },
+    { key: "active", label: "Itens", type: "select", def: "1", options: [["", "Ativos e inativos"], ["1", "Somente ativos"], ["0", "Somente inativos"]] },
+    { key: "move", label: "Movimentações", type: "select", options: opt("Entradas e saídas", [["in", "Somente entradas"], ["out", "Somente saídas"]]) },
+  ];
+  const build = (st) => {
+  const levels = levels0.filter((l) => has(`${l.printer} ${l.name} ${l.location}`, st.q) && (!st.severity || l.severity === st.severity)
+    && (!st.kind || l.kind === st.kind) && (!st.server || l.server === st.server) && (!st.color || l.color === st.color));
+  const items = items0.filter((i) => has(`${i.name} ${i.compatible_models}`, st.q) && (!st.kind || i.kind === st.kind)
+    && (!st.stock || i.severity === st.stock) && (!st.active || i.active === (st.active === "1")));
+  const moves = moves0.filter((m) => has(`${m.item} ${m.printer} ${m.comment} ${m.actor}`, st.q)
+    && (!st.move || (st.move === "in") === (m.quantity > 0)));
   const crit = levels.filter((l) => l.severity === "critico").length;
   const warn = levels.filter((l) => l.severity === "atencao").length;
   const low = items.filter((i) => i.active && i.severity !== "ok").length;
@@ -678,6 +803,8 @@ async function viewSupplies() {
       { t: "Por", v: (m) => m.actor },
     ], moves, "Nenhuma movimentação.")),
   ];
+  };
+  return withFilters(defs, fs("insumos"), build);
 }
 
 async function viewAlerts() {
@@ -698,12 +825,21 @@ async function viewAlerts() {
   const act = async (path, okMsg, body) => {
     try { const r = await api(path, { method: "POST", body }); toast(okMsg(r)); reload(); } catch (err) { toast(err.message, true); }
   };
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Texto do alerta ou e-mail", wide: true },
+    { key: "severity", label: "Gravidade", type: "select", options: opt("Todas", [["critico", "Crítico"], ["atencao", "Atenção"]]) },
+    { key: "topic", label: "Assunto", type: "select", options: opt("Todos", TOPICS) },
+    { key: "rstate", label: "Destinatários", type: "select", options: [["", "Ativos e pausados"], ["1", "Somente ativos"], ["0", "Somente pausados"]] },
+  ];
+  const build = (st) => {
+  const alerts = a.alerts.filter((x) => has(`${x.title} ${x.detail}`, st.q) && (!st.severity || x.severity === st.severity) && (!st.topic || x.topic === st.topic));
+  const recips = recipients.filter((r) => has(`${r.email} ${r.name}`, st.q) && (!st.topic || r.topics.includes(st.topic)) && (!st.rstate || r.active === (st.rstate === "1")));
   const banner = a.critical ? h("div", { class: "banner critico" }, h("strong", {}, `${a.critical} alerta(s) crítico(s)`), a.warning ? ` e ${a.warning} de atenção.` : ".")
     : a.warning ? h("div", { class: "banner atencao" }, h("strong", {}, `${a.warning} alerta(s) de atenção.`))
     : h("div", { class: "banner ok" }, h("strong", {}, "Tudo certo."), " Nenhum alerta ativo no momento.");
   return [
     banner,
-    h("div", { class: "alert-list" }, ...a.alerts.map((x) => h("article", { class: `alert-card ${x.severity}` },
+    h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity}` },
       h("div", { class: "alert-tag" }, SEV[x.severity]),
       h("div", {}, h("strong", {}, x.title), h("p", {}, x.detail), x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 8).map((l) => h("li", {}, l))) : null)))),
     card("E-mail de alertas", isAdmin() ? h("div", { class: "toolbar" },
@@ -720,8 +856,10 @@ async function viewAlerts() {
         h("button", { class: "btn sm", onclick: () => recipientEditor(r) }, "Editar"),
         h("button", { class: "btn danger sm", onclick: () => confirmBox("Remover destinatário", `Remover ${r.email}?`, "Remover", async () => {
           await api(`/api/v1/alerts/recipients/${r.id}`, { method: "DELETE" }); toast("Removido."); reload(); }, true) }, "Remover")) : null) },
-    ], recipients, "Nenhum destinatário. Cadastre quem deve receber os alertas por e-mail.")),
+    ], recips, "Nenhum destinatário encontrado. Cadastre quem deve receber os alertas por e-mail.")),
   ];
+  };
+  return withFilters(defs, fs("alertas"), build);
 }
 
 async function viewDepartments() {
@@ -735,7 +873,16 @@ async function viewDepartments() {
     await api(d ? `/api/v1/departments/${d.id}` : "/api/v1/departments", { method: d ? "PATCH" : "POST", body: v });
     toast("Setor salvo."); reload();
   } });
-  return card("Setores", isAdmin() ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo setor") : null, table([
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Setor ou centro de custo", wide: true },
+    { key: "quota", label: "Cota", type: "select", options: [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"]] },
+    { key: "cc", label: "Centro de custo", type: "select", options: [["", "Todos"], ["with", "Com centro de custo"], ["without", "Sem centro de custo"]] },
+  ];
+  return withFilters(defs, fs("setores"), (st) => deptsBody(depts.filter((d) => has(`${d.name} ${d.cost_center}`, st.q)
+    && (!st.quota || (st.quota === "with") === (d.monthly_page_quota != null)) && (!st.cc || (st.cc === "with") === !!d.cost_center)), editor, reload));
+}
+function deptsBody(depts, editor, reload) {
+  return card(`Setores (${int(depts.length)})`, isAdmin() ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo setor") : null, table([
     { t: "Setor", v: (d) => h("strong", {}, d.name) },
     { t: "Centro de custo", v: (d) => d.cost_center || "—" },
     { t: "Cota mensal (pág.)", r: true, v: (d) => (d.monthly_page_quota ? int(d.monthly_page_quota) : h("span", { class: "muted" }, "sem cota")) },
@@ -743,7 +890,7 @@ async function viewDepartments() {
       h("button", { class: "btn sm", onclick: () => editor(d) }, "Editar"),
       h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir setor", `Excluir "${d.name}"? Os usuários ficam sem setor.`, "Excluir",
         async () => { await api(`/api/v1/departments/${d.id}`, { method: "DELETE" }); toast("Setor excluído."); reload(); }, true) }, "Excluir")) : null) },
-  ], depts, "Nenhum setor. Eles são importados do AD ou criados aqui."));
+  ], depts, "Nenhum setor encontrado. Eles são importados do AD ou criados aqui."));
 }
 
 async function viewServers() {
@@ -752,14 +899,26 @@ async function viewServers() {
   const showKey = (r) => keyArea.replaceChildren(h("div", { class: "card", style: "box-shadow:none;border:1px solid var(--linha)" },
     h("p", {}, h("strong", {}, `Chave do agente para ${r.name}`), " · copie agora, ela não será exibida novamente."),
     h("div", { class: "keybox" }, r.api_key)));
+  if (state.pendingKey) { showKey(state.pendingKey); state.pendingKey = null; }
   const form = isAdmin() ? h("form", { class: "toolbar", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    try { const r = await api("/api/v1/servers", { method: "POST", body: { name: f.get("name"), description: f.get("description") || null } }); render(); setTimeout(() => showKey(r), 50); }
+    try { const r = await api("/api/v1/servers", { method: "POST", body: { name: f.get("name"), description: f.get("description") || null } }); state.pendingKey = r; render(); }
     catch (err) { toast(err.message, true); }
   } }, h("input", { name: "name", placeholder: "PRINTSRV01", required: true, pattern: "[A-Za-z0-9._\\-]+" }),
     h("input", { name: "description", placeholder: "Descrição" }), h("button", { class: "btn primary sm" }, "Cadastrar servidor")) : null;
-  const root = card("Servidores com agente", form, table([
+  const fresh = (x) => x.last_seen_at && Date.now() - new Date(x.last_seen_at).getTime() < 15 * 60000;
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Nome ou descrição", wide: true },
+    { key: "online", label: "Situação", type: "select", options: [["", "Todos"], ["1", "Online"], ["0", "Sem contato"]] },
+    { key: "ver", label: "Versão do agente", type: "select", options: opt("Todas", [...new Set(servers.map((x) => x.agent_version).filter(Boolean))].map((v) => [v, v])) },
+  ];
+  const filtered = await withFilters(defs, fs("servidores"), (st) => serversTable(servers.filter((x) => has(`${x.name} ${x.description}`, st.q)
+    && (!st.online || fresh(x) === (st.online === "1")) && (!st.ver || x.agent_version === st.ver)), form, keyArea, showKey));
+  return filtered;
+}
+function serversTable(servers, form, keyArea, showKey) {
+  const root = card(`Servidores com agente (${int(servers.length)})`, form, table([
     { t: "Servidor", v: (x) => h("strong", {}, x.name) },
     { t: "Descrição", v: (x) => x.description || "—" },
     { t: "Agente", v: (x) => x.agent_version || "—" },
@@ -767,16 +926,29 @@ async function viewServers() {
     { t: "", v: (x) => (isAdmin() ? h("button", { class: "btn sm", onclick: async () => {
       try { showKey(await api(`/api/v1/servers/${x.id}/rotate-key`, { method: "POST" })); } catch (err) { toast(err.message, true); }
     } }, "Gerar nova chave") : null) },
-  ], servers), keyArea);
+  ], servers, "Nenhum servidor encontrado."), keyArea);
   return root;
 }
 
 async function viewAudit() {
-  const rows = await api("/api/v1/audit?limit=300");
-  return card("Últimos eventos", null, table([
-    { t: "Quando", v: (r) => fmtDateTime.format(new Date(r.at)) },
-    { t: "Quem", v: (r) => r.actor }, { t: "Ação", v: (r) => r.action }, { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
-  ], rows));
+  const actions = await api("/api/v1/audit/actions");
+  const defs = [
+    { key: "q", label: "Detalhe contém", placeholder: "Texto do detalhe", wide: true },
+    { key: "actor", label: "Quem", placeholder: "login do administrador" },
+    { key: "action", label: "Ação", type: "select", options: opt("Todas", actions.map((a) => [a, a])) },
+    { key: "start", label: "De", type: "date" },
+    { key: "end", label: "Até", type: "date" },
+    { key: "limit", label: "Quantidade", type: "select", sort: true, options: [["100", "100 eventos"], ["300", "300 eventos"], ["1000", "1000 eventos"]] },
+  ];
+  const st = fs("auditoria");
+  st.limit ||= "100";
+  return withFilters(defs, st, async () => {
+    const rows = await api(`/api/v1/audit?${new URLSearchParams(clean({ q: st.q, actor: st.actor, action: st.action, start: st.start, end: st.end, limit: st.limit }))}`);
+    return card(`Eventos (${int(rows.length)})`, null, table([
+      { t: "Quando", v: (r) => fmtDateTime.format(new Date(r.at)) },
+      { t: "Quem", v: (r) => r.actor }, { t: "Ação", v: (r) => r.action }, { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
+    ], rows, "Nenhum evento com esses filtros."));
+  });
 }
 
 $("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));

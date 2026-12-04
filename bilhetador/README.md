@@ -115,3 +115,9 @@ A documentação interativa da API fica em `/api/docs`.
 - **Insumos**: níveis de toner/cilindro/fusor por impressora (lidos por SNMP pelo agente 1.2, **recurso experimental, ainda não validado em campo**) e estoque do almoxarifado com entradas, saídas e mínimo.
 - **Alertas**: painel colorido (crítico em vermelho, atenção em laranja) e e-mail HTML com as mesmas cores. Configure `BILHETADOR_SMTP_*` no `.env`; cadastre destinatários e assuntos em *Alertas*. Cada alerta é enviado ao surgir ou agravar e repetido a cada 24 h enquanto persistir.
 - No agente: `Install-Agent.ps1 -SnmpCommunity <comunidade>` ou `-NoSnmp`. Reinstale o agente nos servidores para ativar a leitura de toner.
+
+## Filtros
+
+Todas as telas têm barra de filtros (no celular ela abre pelo botão **Filtros**; **Limpar filtros** zera tudo).
+Painel, Extrato e Relatórios compartilham os mesmos filtros: setor, servidor, impressora, cor, frente e verso, faixa de páginas, nome do documento e estação. O Extrato ainda busca por usuário/impressora/documento e ordena por data, páginas ou custo; a exportação CSV respeita os filtros ativos.
+Usuários filtram também por restrição, origem, cota (inclui "perto da cota") e páginas no mês. Cotas, Impressoras, Setores, Servidores, Insumos e Alertas filtram por texto e situação; Auditoria por detalhe, autor, ação e datas.

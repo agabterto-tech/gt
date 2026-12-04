@@ -1,4 +1,6 @@
 """Cadastros: servidores, impressoras (tarifas), setores, usuários (cotas), sincronização AD e auditoria."""
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -18,6 +20,7 @@ from app.schemas import (
     ServerOut,
 )
 from app.security import Principal, audit, current_principal, hash_api_key, new_api_key, require_admin
+from app.services.periods import local_range
 from app.services import ad
 
 router = APIRouter(prefix="/api/v1", tags=["administração"])
@@ -160,7 +163,24 @@ def ad_sync(db: Session = Depends(get_db), admin: Principal = Depends(require_ad
 
 
 @router.get("/audit")
-def list_audit(limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db),
+def list_audit(limit: int = Query(100, ge=1, le=1000), q: str | None = Query(None, max_length=100),
+               actor: str | None = Query(None, max_length=128), action: str | None = Query(None, max_length=64),
+               start: date | None = None, end: date | None = None, db: Session = Depends(get_db),
                _: Principal = Depends(require_admin)) -> list[dict]:
-    rows = db.scalars(select(AuditLog).order_by(AuditLog.at.desc()).limit(limit))
+    stmt = select(AuditLog)
+    if q:
+        stmt = stmt.where(func.lower(AuditLog.detail).like(f"%{q.lower()}%"))
+    if actor:
+        stmt = stmt.where(func.lower(AuditLog.actor).like(f"%{actor.lower()}%"))
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+    if start or end:
+        lo, hi = local_range(start or end, end or start)
+        stmt = stmt.where(AuditLog.at >= lo, AuditLog.at < hi)
+    rows = db.scalars(stmt.order_by(AuditLog.at.desc()).limit(limit))
     return [{"at": r.at, "actor": r.actor, "action": r.action, "detail": r.detail} for r in rows]
+
+
+@router.get("/audit/actions")
+def audit_actions(db: Session = Depends(get_db), _: Principal = Depends(require_admin)) -> list[str]:
+    return list(db.scalars(select(AuditLog.action).distinct().order_by(AuditLog.action)))
