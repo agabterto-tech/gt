@@ -26,7 +26,7 @@ def test_scoped_manager_sees_only_own_department(admin, client):
     r = admin.post("/api/v1/access/accounts", json={"username": "gestor.fin", "auth": "local", "password": PWD,
                                                     "role": "gestor", "department_ids": [fin["id"]]})
     assert r.status_code == 201, r.text
-    assert r.json()["permissions"] == sorted(["ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo"])
+    assert r.json()["permissions"] == sorted(["ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo", "gerir_reembolsos"])
 
     g, resp = login("gestor.fin")
     assert resp.status_code == 200 and resp.json()["departments"] == [fin["id"]]

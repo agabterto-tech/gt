@@ -25,7 +25,7 @@
         <p class="form-error" id="login-error" role="alert"></p>
         <button class="btn primary" type="submit">Entrar</button>
       </form>
-      <p class="muted small">Acesso restrito aos grupos autorizados do Active Directory.</p>
+      <p class="muted small">Use o mesmo login e senha do Windows. Colaboradores veem o próprio consumo; a equipe de gestão vê o painel completo.</p>
     </section>
     <aside class="login-art" aria-hidden="true">
       <div class="art-ring r1"></div><div class="art-ring r2"></div><div class="art-ring r3"></div>
@@ -42,15 +42,19 @@
         <div><strong>Bilhetador</strong><span>Gestão de impressão</span></div>
       </div>
       <nav id="nav">
+        <a href="#meu" data-view="meu" hidden>Meu consumo</a>
         <a href="#painel" data-view="painel" data-perm="ver_relatorios">Painel</a>
         <a href="#extrato" data-view="extrato" data-perm="ver_relatorios">Extrato de impressões</a>
         <a href="#relatorios" data-view="relatorios" data-perm="ver_relatorios">Relatórios</a>
+        <a href="#agendados" data-view="agendados" data-perm="agendar_relatorios">Relatórios agendados</a>
         <a href="#cotas" data-view="cotas" data-perm="ver_relatorios">Cotas</a>
+        <a href="#reembolsos" data-view="reembolsos" data-perm="gerir_reembolsos">Reembolsos<b class="nav-badge" id="badge-refunds" hidden></b></a>
         <a href="#insumos" data-view="insumos">Insumos</a>
         <a href="#alertas" data-view="alertas">Alertas<b class="nav-badge" id="badge-alerts" hidden></b></a>
         <span class="nav-label">Cadastros</span>
         <a href="#impressoras" data-view="impressoras">Impressoras e tarifas</a>
         <a href="#usuarios" data-view="usuarios">Usuários</a>
+        <a href="#grupos" data-view="grupos">Grupos</a>
         <a href="#setores" data-view="setores">Setores</a>
         <a href="#servidores" data-view="servidores">Servidores</a>
         <span class="nav-label" data-perm="ver_auditoria gerir_acessos">Segurança</span>

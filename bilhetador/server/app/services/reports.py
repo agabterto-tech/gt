@@ -7,10 +7,10 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Department, PrintJob, Printer, PrintServer, User
+from app.models import Department, GroupMember, PrintJob, Printer, PrintServer, User, UserGroup
 from app.services.periods import local_day, local_range, month_bounds
 
-GroupBy = Literal["user", "department", "printer", "server", "client", "day", "month"]
+GroupBy = Literal["user", "department", "printer", "server", "client", "day", "month", "group"]
 
 _color_pages = func.coalesce(func.sum(case((PrintJob.color.is_(True), PrintJob.total_pages), else_=0)), 0)
 _total_pages = func.coalesce(func.sum(PrintJob.total_pages), 0)
@@ -21,7 +21,7 @@ _jobs = func.count(PrintJob.id)
 def job_conditions(*, user_id: int | None = None, printer_id: int | None = None, server_id: int | None = None,
                    department_id: int | None = None, color: bool | None = None, duplex: bool | None = None,
                    min_pages: int | None = None, max_pages: int | None = None, document: str | None = None,
-                   client_host: str | None = None) -> tuple:
+                   client_host: str | None = None, group_id: int | None = None) -> tuple:
     """Filtros sobre colunas de PrintJob, compartilhados por painel, relatórios e extrato."""
     c = []
     for col, val in ((PrintJob.user_id, user_id), (PrintJob.printer_id, printer_id), (PrintJob.server_id, server_id),
@@ -40,6 +40,8 @@ def job_conditions(*, user_id: int | None = None, printer_id: int | None = None,
         c.append(func.lower(PrintJob.document).like(f"%{document.lower()}%"))
     if client_host:
         c.append(func.lower(PrintJob.client_host).like(f"%{client_host.lower()}%"))
+    if group_id:
+        c.append(PrintJob.user_id.in_(select(GroupMember.user_id).where(GroupMember.group_id == group_id)))
     return tuple(c)
 
 
@@ -120,6 +122,12 @@ def grouped(db: Session, start: date, end: date, by: GroupBy, limit: int | None 
         key = (Department.id, name, Department.cost_center)
         stmt = select(*key, _jobs, _total_pages, _color_pages, _total_cost).outerjoin(
             Department, PrintJob.department_id == Department.id)
+    elif by == "group":
+        # Quem está em mais de um grupo conta em cada um deles
+        key = (UserGroup.id, UserGroup.name, UserGroup.description)
+        stmt = (select(*key, _jobs, _total_pages, _color_pages, _total_cost)
+                .join(GroupMember, GroupMember.user_id == PrintJob.user_id)
+                .join(UserGroup, UserGroup.id == GroupMember.group_id))
     elif by == "printer":
         key = (Printer.id, Printer.name, PrintServer.name)
         stmt = (select(*key, _jobs, _total_pages, _color_pages, _total_cost)
@@ -189,7 +197,19 @@ def quota_status(db: Session, day: date) -> dict:
         pct, st = status(int(used), quota)
         departments.append({"id": did, "name": name, "quota": quota, "used": int(used), "pct": pct, "status": st})
 
+    group_rows = db.execute(
+        select(UserGroup.id, UserGroup.name, UserGroup.monthly_page_quota,
+               func.coalesce(func.sum(PrintJob.total_pages), 0))
+        .outerjoin(GroupMember, GroupMember.group_id == UserGroup.id)
+        .outerjoin(PrintJob, (PrintJob.user_id == GroupMember.user_id) & period[0] & period[1])
+        .group_by(UserGroup.id, UserGroup.name, UserGroup.monthly_page_quota)
+    ).all()
+    groups = []
+    for gid, name, quota, used in group_rows:
+        pct, st = status(int(used), quota)
+        groups.append({"id": gid, "name": name, "quota": quota, "used": int(used), "pct": pct, "status": st})
+
     order = {"excedida": 0, "alerta": 1, "ok": 2, "sem_cota": 3}
     key = lambda x: (order[x["status"]], -(x["pct"] or 0), -x["used"])  # noqa: E731
     return {"month": start.isoformat()[:7], "users": sorted(users, key=key),
-            "departments": sorted(departments, key=key)}
+            "departments": sorted(departments, key=key), "groups": sorted(groups, key=key)}

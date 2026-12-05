@@ -129,3 +129,10 @@ Usuários filtram também por restrição, origem, cota (inclui "perto da cota")
 - **Detalhe da impressão**: clique em qualquer linha do extrato (ou do histórico do usuário) para ver todos os dados do trabalho e filtrar por usuário, impressora ou estação.
 - **Adicionar**: impressoras/copiadoras sem agente (*Impressoras > Nova impressora*) e impressões manuais (*Extrato > Lançar impressão*), ambas auditadas.
 - **Exportação em PDF, Excel (.xlsx) e CSV** em extrato, relatórios (setor, usuário, impressora, servidor, estação, dia e mês), cotas, usuários, impressoras, setores, servidores, insumos, auditoria e acessos. Os arquivos levam os filtros aplicados, quem gerou e quando; o PDF traz o hash SHA-256 do conteúdo no rodapé. Exportar auditoria ou acessos também fica registrado na auditoria.
+
+## Autoatendimento, reembolsos, grupos e relatórios agendados
+
+- **Meu consumo (portal do colaborador):** qualquer pessoa da rede entra com o login do Windows e vê só as próprias impressões, cota, saldo e gráfico dos últimos 30 dias. Não enxerga nada da gestão (as demais rotas respondem 403). Desligue com `BILHETADOR_PORTAL_ENABLED=false`.
+- **Reembolsos:** o colaborador pede reembolso de uma impressão com problema em até 30 dias. Quem tem a permissão *Gerir reembolsos* aprova (o valor volta como crédito no saldo) ou recusa, com comentário. O gestor também pode reembolsar direto pelo detalhe da impressão. Tudo vai para a auditoria.
+- **Grupos de usuários:** juntam pessoas de setores diferentes (plantonistas, residentes, diretoria) com cota própria. Aparecem como filtro no extrato, relatórios, painel e usuários, no relatório "Por grupo" e em Cotas. Membros podem ser adicionados por login ou em lote na tela de Usuários.
+- **Relatórios agendados:** qualquer relatório (consumo por setor, usuário, impressora, grupo..., extrato, cotas e auditoria) em PDF ou Excel, diário, semanal ou mensal, enviado por e-mail a partir das 7h depois que o período fecha. Usa o mesmo SMTP dos alertas e respeita o escopo de setores de quem criou. "Baixar prévia" gera o arquivo sem enviar.

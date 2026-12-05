@@ -4,12 +4,12 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import BalanceTransaction, Department, PrintJob, Printer, PrintServer, User
+from app.models import BalanceTransaction, Department, GroupMember, PrintJob, Printer, PrintServer, User, UserGroup
 from app.services.exporter import Col, export
 from app.schemas import (
     AdjustIn,
@@ -48,7 +48,7 @@ def _check_department(db: Session, department_id: int | None) -> None:
 
 def _list_query(q: str | None, department_id: int | None, active: bool | None, quota: str | None,
                 start, end, restricted: bool | None = None, source: str | None = None,
-                min_pages: int | None = None, max_pages: int | None = None):
+                min_pages: int | None = None, max_pages: int | None = None, group_id: int | None = None):
     lo, hi = local_range(start, end)
     usage = (select(PrintJob.user_id.label("user_id"), func.sum(PrintJob.total_pages).label("pages"),
                     func.sum(PrintJob.cost).label("cost"))
@@ -79,6 +79,8 @@ def _list_query(q: str | None, department_id: int | None, active: bool | None, q
                           pages < User.monthly_page_quota)
     if restricted is not None:
         stmt = stmt.where(User.restricted.is_(restricted))
+    if group_id:
+        stmt = stmt.where(User.id.in_(select(GroupMember.user_id).where(GroupMember.group_id == group_id)))
     if source:
         stmt = stmt.where(User.source == source)
     if min_pages is not None:
@@ -93,11 +95,12 @@ def list_users(q: str | None = Query(None, max_length=100), department_id: int |
                active: bool | None = None, quota: str | None = Query(None, pattern="^(with|without|exceeded|nearing)$"),
                restricted: bool | None = None, source: str | None = Query(None, pattern="^(auto|ad|manual)$"),
                min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
-               sort: str = Query("username", pattern="^(username|name|pages|cost)$"),
+               group_id: int | None = None, sort: str = Query("username", pattern="^(username|name|pages|cost)$"),
                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
                db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
     start, end = month_bounds(today_local())
-    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages)
+    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages,
+                                    group_id)
     stmt = _scope(stmt, who)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     order = {"username": User.username, "name": func.lower(func.coalesce(User.display_name, User.username)),
@@ -116,10 +119,11 @@ def export_users(fmt: str = Query("csv", pattern="^(csv|xlsx|pdf)$"), q: str | N
                  quota: str | None = Query(None, pattern="^(with|without|exceeded|nearing)$"),
                  restricted: bool | None = None, source: str | None = Query(None, pattern="^(auto|ad|manual)$"),
                  min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
-                 db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
+                 group_id: int | None = None, db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
     """Exporta a lista com os mesmos filtros da tela. O CSV mantém as colunas aceitas pela importação."""
     start, end = month_bounds(today_local())
-    stmt, _pages, _cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages)
+    stmt, _pages, _cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages,
+                                      max_pages, group_id)
     rows = db.execute(_scope(stmt, who).order_by(User.username)).all()
     bal = svc.balances(db, [r[0] for r in rows])
     yes = lambda b: "sim" if b else "nao"  # noqa: E731
@@ -170,6 +174,12 @@ def bulk_action(body: BulkIn, db: Session = Depends(get_db), admin: Principal = 
         elif action == "set_department":
             dept_id = int(value or "")
             _check_department(db, dept_id)
+        elif action in ("add_to_group", "remove_from_group"):
+            if not admin.can("gerir_grupos"):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão: gerir grupos")
+            group_id = int(value or "")
+            if db.get(UserGroup, group_id) is None:
+                raise ValueError
         elif action == "add_credit":
             amount = Decimal((value or "").replace(",", "."))
             if abs(amount) > 100000:
@@ -193,6 +203,11 @@ def bulk_action(body: BulkIn, db: Session = Depends(get_db), admin: Principal = 
             u.restricted = False
         elif action == "add_credit":
             svc.add_credit(db, u, amount, body.comment, admin.username)
+        elif action == "add_to_group":
+            if not db.scalar(select(GroupMember.id).where(GroupMember.group_id == group_id, GroupMember.user_id == u.id)):
+                db.add(GroupMember(group_id=group_id, user_id=u.id))
+        elif action == "remove_from_group":
+            db.execute(delete(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == u.id))
     audit(db, admin, "usuarios_em_lote", f"{action}={value} em {len(users)} usuários")
     db.commit()
     return {"affected": len(users)}

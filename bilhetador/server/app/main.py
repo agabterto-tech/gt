@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import access, admin, agent, alerts, auth, reports, supplies, users
+from app.routers import access, admin, agent, alerts, auth, groups, portal, reports, schedules, supplies, users
 
 STATIC = Path(__file__).parent / "static"
 # Contêiner: /app/agent; repositório: bilhetador/agent
@@ -25,10 +25,15 @@ log = logging.getLogger(__name__)
 def _alert_job() -> None:
     from app.db import get_sessionmaker
     from app.services.alerts import run_alerts
+    from app.services.schedules import run_due
 
     with get_sessionmaker()() as db:
         result = run_alerts(db)
     log.info("Verificação de alertas: %s", result)
+    with get_sessionmaker()() as db:
+        sent = run_due(db)
+    if sent:
+        log.info("Relatórios agendados enviados: %s", sent)
 
 
 async def _alert_loop(interval_s: int) -> None:
@@ -79,7 +84,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router):
+for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router, groups.router, portal.router, schedules.router):
     app.include_router(r)
 
 

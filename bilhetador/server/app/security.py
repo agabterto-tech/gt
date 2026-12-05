@@ -31,12 +31,16 @@ PERMISSIONS: dict[str, str] = {
     "gerir_insumos": "Gerir insumos e estoque",
     "gerir_alertas": "Gerir alertas e destinatários de e-mail",
     "gerir_servidores": "Cadastrar servidores e chaves de agente",
+    "gerir_reembolsos": "Aprovar ou recusar pedidos de reembolso",
+    "gerir_grupos": "Criar grupos de usuários e definir membros",
+    "agendar_relatorios": "Agendar relatórios por e-mail",
     "ver_auditoria": "Ver a auditoria",
     "gerir_acessos": "Gerir acessos ao painel e permissões",
 }
 ROLE_PRESETS: dict[str, tuple[str, frozenset[str]]] = {
     "admin": ("Administrador", frozenset(PERMISSIONS)),
-    "gestor": ("Gestor de setor", frozenset({"ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo"})),
+    "gestor": ("Gestor de setor", frozenset({"ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo",
+                                             "gerir_reembolsos"})),
     "operador": ("Operador de impressão", frozenset({"ver_relatorios", "gerir_impressoras", "gerir_insumos",
                                                      "gerir_alertas", "lancar_impressoes"})),
     "consulta": ("Consulta", frozenset({"ver_relatorios"})),
@@ -116,6 +120,11 @@ def principal_from_account(acct: PanelAccount) -> Principal:
                      account_permissions(acct), account_departments(acct), "acct")
 
 
+def principal_self(username: str, display: str) -> Principal:
+    """Usuário comum da rede: só o portal com o próprio consumo."""
+    return Principal(username, display, "usuario", frozenset(), (), "self")
+
+
 def principal_from_group(username: str, display: str, role: str) -> Principal:
     preset = "admin" if role == "admin" else "consulta"
     return Principal(username, display, preset, ROLE_PRESETS[preset][1], (), "group")
@@ -135,7 +144,8 @@ def issue_token(principal: Principal) -> str:
     return jwt.encode(payload, settings.secret_key.get_secret_value(), algorithm=JWT_ALG)
 
 
-def current_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+def any_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
+    """Qualquer sessão válida, inclusive o usuário comum do portal."""
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Não autenticado")
@@ -150,9 +160,23 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
         if acct is None or not acct.active:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Acesso desativado")
         return principal_from_account(acct)
+    if kind == "self":
+        from app.models import User  # import local: evita ciclo models <-> security
+
+        user = db.scalar(select(User).where(User.username == data["sub"]))
+        if user is None or not user.active:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuário desativado")
+        return principal_self(data["sub"], data.get("name", data["sub"]))
     if kind == "group":
         return principal_from_group(data["sub"], data.get("name", data["sub"]), data.get("role", "consulta"))
     return Principal(username=data["sub"], display_name=data.get("name", data["sub"]), role="admin")
+
+
+def current_principal(principal: Principal = Depends(any_principal)) -> Principal:
+    """Sessão da equipe do painel; o usuário comum do portal só acessa as rotas /me."""
+    if principal.kind == "self":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Área restrita à equipe do painel")
+    return principal
 
 
 def require(*perms: str):

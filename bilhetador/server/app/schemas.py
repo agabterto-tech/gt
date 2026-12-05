@@ -103,6 +103,53 @@ class AccountUpdate(BaseModel):
     active: bool | None = None
 
 
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=255)
+    monthly_page_quota: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class GroupUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=255)
+    monthly_page_quota: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class MembersIn(BaseModel):
+    usernames: list[str] = Field(default_factory=list, max_length=5000)
+    user_ids: list[int] = Field(default_factory=list, max_length=5000)
+
+
+class RefundIn(BaseModel):
+    job_id: int
+    reason: str = Field(min_length=3, max_length=255)
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+    comment: str | None = Field(default=None, max_length=255)
+
+
+class ScheduleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    kind: Literal["department", "user", "printer", "server", "client", "day", "month", "group", "jobs", "quotas",
+                  "audit"]
+    fmt: Literal["pdf", "xlsx"] = "pdf"
+    frequency: Literal["daily", "weekly", "monthly"] = "monthly"
+    recipients: list[str] = Field(min_length=1, max_length=20)
+    filters: dict[str, str] = Field(default_factory=dict)
+    active: bool = True
+
+
+class ScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    fmt: Literal["pdf", "xlsx"] | None = None
+    frequency: Literal["daily", "weekly", "monthly"] | None = None
+    recipients: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    filters: dict[str, str] | None = None
+    active: bool | None = None
+
+
 class PasswordIn(BaseModel):
     password: str = Field(min_length=10, max_length=128)
 
@@ -247,7 +294,7 @@ class AdjustIn(BaseModel):
 class BulkIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=5000)
     action: Literal["set_quota", "clear_quota", "activate", "deactivate", "set_department", "add_credit",
-                    "set_restricted", "clear_restricted"]
+                    "set_restricted", "clear_restricted", "add_to_group", "remove_from_group"]
     value: str | None = Field(default=None, max_length=64)
     comment: str | None = Field(default=None, max_length=255)
 
