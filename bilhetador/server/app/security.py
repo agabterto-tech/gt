@@ -34,6 +34,8 @@ PERMISSIONS: dict[str, str] = {
     "gerir_reembolsos": "Aprovar ou recusar pedidos de reembolso",
     "gerir_grupos": "Criar grupos de usuários e definir membros",
     "agendar_relatorios": "Agendar relatórios por e-mail",
+    "liberar_impressoes": "Liberar ou cancelar impressões retidas de qualquer usuário",
+    "gerir_regras": "Criar regras de impressão e ligar o controle nas filas",
     "ver_auditoria": "Ver a auditoria",
     "gerir_acessos": "Gerir acessos ao painel e permissões",
 }
@@ -42,7 +44,7 @@ ROLE_PRESETS: dict[str, tuple[str, frozenset[str]]] = {
     "gestor": ("Gestor de setor", frozenset({"ver_relatorios", "ver_documentos", "gerir_usuarios", "gerir_saldo",
                                              "gerir_reembolsos"})),
     "operador": ("Operador de impressão", frozenset({"ver_relatorios", "gerir_impressoras", "gerir_insumos",
-                                                     "gerir_alertas", "lancar_impressoes"})),
+                                                     "gerir_alertas", "lancar_impressoes", "liberar_impressoes"})),
     "consulta": ("Consulta", frozenset({"ver_relatorios"})),
     "personalizado": ("Personalizado", frozenset()),
 }

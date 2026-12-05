@@ -42,7 +42,11 @@ class Settings(BaseSettings):
     pages_include_copies: bool = False  # True se o driver já reporta páginas x cópias no evento 307
     store_document_names: bool = True  # LGPD: False grava apenas "[oculto]"
     quota_warning_pct: int = 80
-    portal_enabled: bool = True  # usuários da rede entram para ver o próprio consumo e pedir reembolso
+    portal_enabled: bool = True
+    # Controle de impressão (filas com control_mode diferente de "off")
+    control_hold_hours: int = 8          # retidas sem liberação são excluídas depois disso
+    control_poll_seconds: int = 1        # intervalo de leitura das filas pelo agente de controle
+    control_fail_open_seconds: int = 120  # sem resposta do servidor por esse tempo, o agente libera (não para a operação)  # usuários da rede entram para ver o próprio consumo e pedir reembolso
     # Impacto ambiental (estimativas configuráveis, por folha impressa)
     eco_sheets_per_tree: int = 8333
     eco_co2_g_per_sheet: float = 4.6

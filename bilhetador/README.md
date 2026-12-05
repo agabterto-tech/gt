@@ -136,3 +136,31 @@ Usuários filtram também por restrição, origem, cota (inclui "perto da cota")
 - **Reembolsos:** o colaborador pede reembolso de uma impressão com problema em até 30 dias. Quem tem a permissão *Gerir reembolsos* aprova (o valor volta como crédito no saldo) ou recusa, com comentário. O gestor também pode reembolsar direto pelo detalhe da impressão. Tudo vai para a auditoria.
 - **Grupos de usuários:** juntam pessoas de setores diferentes (plantonistas, residentes, diretoria) com cota própria. Aparecem como filtro no extrato, relatórios, painel e usuários, no relatório "Por grupo" e em Cotas. Membros podem ser adicionados por login ou em lote na tela de Usuários.
 - **Relatórios agendados:** qualquer relatório (consumo por setor, usuário, impressora, grupo..., extrato, cotas e auditoria) em PDF ou Excel, diário, semanal ou mensal, enviado por e-mail a partir das 7h depois que o período fecha. Usa o mesmo SMTP dos alertas e respeita o escopo de setores de quem criou. "Baixar prévia" gera o arquivo sem enviar.
+
+## Controle de impressão (regras, cotas e liberação)
+
+Tudo vem **desligado**. O controle é ligado fila por fila em *Controle de impressão* (permissão *Criar regras de impressão*).
+
+| Modo da fila | O que acontece |
+|---|---|
+| Desligado | Nada muda: só bilhetagem, como antes. |
+| Só monitorar | O agente informa cada trabalho e o painel mostra o que **aconteceria** (bloquear, reter). Nada é pausado. |
+| Aplicar regras | O trabalho é pausado ao chegar, o servidor avalia as regras e ele é liberado ou excluído em 1 a 2 segundos. |
+| Reter até liberar | Todo trabalho fica retido até o próprio usuário clicar em "Imprimir agora" no portal (ou um operador liberar). Não liberados são descartados após 8 h (`BILHETADOR_CONTROL_HOLD_HOURS`). |
+
+**Regras**: avaliadas por prioridade; a primeira que casar decide. Podem valer para todos, um setor, um grupo, uma impressora ou um usuário, e combinar condição (sempre, cota do mês estourada, saldo insuficiente, usuário restrito) com cor, número mínimo de páginas, nome do documento e horário. Ação: bloquear, reter até liberar ou permitir (exceção).
+
+**Falha aberta**: se o servidor central ficar mais de 120 s sem responder (`BILHETADOR_CONTROL_FAIL_OPEN_SECONDS`), o agente libera o que pausou. O hospital nunca fica sem imprimir por causa do Bilhetador.
+
+### Roteiro de teste numa fila só
+
+1. No servidor de impressão, reinstale o agente com o controle (mesma chave, ou gere uma nova):
+   `.\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_xxx -EnableControl`
+2. Na fila escolhida: Propriedades > Avançado > marque *Iniciar a impressão após o spool da última página*.
+3. No painel, coloque só essa fila em **Só monitorar**, crie uma regra (ex.: bloquear colorido acima de 10 páginas) e imprima alguns testes. Confira em *Trabalhos nas filas controladas* se a simulação está certa.
+4. Passe a fila para **Aplicar regras** e repita: o trabalho bloqueado some da fila; o permitido imprime.
+5. Teste **Reter até liberar**: imprima, abra o portal (mesmo login do Windows), clique em *Imprimir agora*.
+6. Teste a falha aberta: pare o container `app` por 3 minutos com um trabalho pausado; ele deve sair sozinho.
+7. Logs no servidor Windows: `C:\ProgramData\Bilhetador\logs\control.log`.
+
+Limitações: o Windows não informa a cor de cada trabalho na fila, então a regra de cor usa a configuração padrão da fila; o número de cópias é lido depois, na bilhetagem. Para desligar tudo de uma vez, volte as filas para *Desligado* (o agente para de agir em até 1 minuto).

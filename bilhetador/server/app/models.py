@@ -110,6 +110,8 @@ class Printer(Base):
     duplex_default: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str | None] = mapped_column(String(64))
     inventory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Controle de impressão: off | monitor (só simula) | enforce (aplica regras) | release (retém até liberar)
+    control_mode: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
 
     server: Mapped[PrintServer] = relationship(back_populates="printers")
 
@@ -311,3 +313,54 @@ class ScheduledReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_status: Mapped[str | None] = mapped_column(String(255))
+
+
+class PrintRule(Base):
+    """Regra de impressão avaliada quando o trabalho chega numa fila controlada."""
+
+    __tablename__ = "print_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=100)        # menor = avaliada primeiro
+    scope_kind: Mapped[str] = mapped_column(String(12), default="all")  # all | department | group | printer | user
+    scope_id: Mapped[int | None] = mapped_column(Integer)
+    condition: Mapped[str] = mapped_column(String(20), default="always")  # always | quota_exceeded | no_balance | restricted
+    color: Mapped[str] = mapped_column(String(6), default="any")       # any | color | mono
+    min_pages: Mapped[int | None] = mapped_column(Integer)
+    document_contains: Mapped[str | None] = mapped_column(String(128))
+    outside_hours: Mapped[str | None] = mapped_column(String(11))      # "07:00-19:00": vale fora dessa janela
+    action: Mapped[str] = mapped_column(String(8), default="deny")     # deny | hold | allow
+    message: Mapped[str | None] = mapped_column(String(255))
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ControlledJob(Base):
+    """Trabalho visto na fila antes de imprimir: decisão tomada, retenção e liberação."""
+
+    __tablename__ = "controlled_jobs"
+    __table_args__ = (UniqueConstraint("server_id", "printer_name", "spool_job_id", "submitted_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("print_servers.id"))
+    printer_id: Mapped[int | None] = mapped_column(ForeignKey("printers.id"))
+    printer_name: Mapped[str] = mapped_column(String(255))
+    spool_job_id: Mapped[int] = mapped_column(Integer)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    username: Mapped[str] = mapped_column(String(128))
+    document: Mapped[str | None] = mapped_column(String(512))
+    client_host: Mapped[str | None] = mapped_column(String(255))
+    pages: Mapped[int] = mapped_column(Integer, default=0)
+    color: Mapped[bool | None] = mapped_column(Boolean)
+    cost: Mapped[Decimal] = mapped_column(Numeric(12, 4), default=0)
+    mode: Mapped[str] = mapped_column(String(10))
+    # held (aguardando) | released | allowed | denied | cancelled | expired | gone | simulated
+    status: Mapped[str] = mapped_column(String(10), index=True)
+    reason: Mapped[str | None] = mapped_column(String(255))
+    rule_id: Mapped[int | None] = mapped_column(Integer)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_by: Mapped[str | None] = mapped_column(String(128))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -216,6 +216,7 @@ class PrinterOut(ORM):
     duplex_default: str | None = None
     status: str | None = None
     inventory_at: datetime | None = None
+    control_mode: str = "off"
 
 
 class PrinterUpdate(BaseModel):
@@ -224,6 +225,7 @@ class PrinterUpdate(BaseModel):
     cost_mono: Decimal | None = Field(default=None, ge=0, le=1000)
     cost_color: Decimal | None = Field(default=None, ge=0, le=1000)
     active: bool | None = None
+    control_mode: Literal["off", "monitor", "enforce", "release"] | None = None
 
 
 class DepartmentOut(ORM):
@@ -399,3 +401,43 @@ class RecipientUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=128)
     topics: list[Topic] | None = None
     active: bool | None = None
+
+
+# ---------- controle de impressão ----------
+class AgentQueuedJob(BaseModel):
+    printer: str = Field(min_length=1, max_length=255)
+    job_id: int = Field(ge=0)
+    submitted_at: datetime
+    user: str = Field(min_length=1, max_length=255)
+    document: str | None = Field(default=None, max_length=512)
+    client: str | None = Field(default=None, max_length=255)
+    pages: int = Field(default=0, ge=0, le=1_000_000)
+    copies: int = Field(default=1, ge=1, le=10_000)
+    color: bool | None = None
+
+
+class AgentJobRef(BaseModel):
+    printer: str = Field(min_length=1, max_length=255)
+    job_id: int = Field(ge=0)
+    submitted_at: datetime
+
+
+class AgentControlSync(BaseModel):
+    agent_version: str | None = Field(default=None, max_length=32)
+    new: list[AgentQueuedJob] = Field(default_factory=list, max_length=2000)
+    present: list[AgentJobRef] = Field(default_factory=list, max_length=5000)
+
+
+class RuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    active: bool = True
+    priority: int = Field(default=100, ge=0, le=10_000)
+    scope_kind: Literal["all", "department", "group", "printer", "user"] = "all"
+    scope_id: int | None = None
+    condition: Literal["always", "quota_exceeded", "no_balance", "restricted"] = "always"
+    color: Literal["any", "color", "mono"] = "any"
+    min_pages: int | None = Field(default=None, ge=1, le=1_000_000)
+    document_contains: str | None = Field(default=None, max_length=128)
+    outside_hours: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
+    action: Literal["deny", "hold", "allow"] = "deny"
+    message: str | None = Field(default=None, max_length=255)

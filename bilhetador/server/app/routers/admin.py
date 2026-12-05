@@ -96,6 +96,10 @@ def update_printer(printer_id: int, body: PrinterUpdate, db: Session = Depends(g
                    admin: Principal = Depends(require("gerir_impressoras"))):
     printer = _get(db, Printer, printer_id)
     changes = body.model_dump(exclude_unset=True)
+    if "control_mode" in changes and not admin.can("gerir_regras"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão: ligar o controle nas filas")
+    if changes.get("control_mode") and printer.server.name == MANUAL_SERVER:
+        raise HTTPException(422, "Impressoras manuais não têm fila para controlar")
     for field, value in changes.items():
         setattr(printer, field, value)
     audit(db, admin, "impressora_alterada", f"{printer.name}: {changes}")
@@ -203,6 +207,9 @@ AUDIT_LABELS = {
     "reembolso_aprovado": "Reembolso aprovado", "reembolso_recusado": "Reembolso recusado",
     "agendamento_criado": "Relatório agendado criado", "agendamento_alterado": "Relatório agendado alterado",
     "agendamento_excluido": "Relatório agendado excluído", "agendamento_enviado": "Relatório agendado enviado",
+    "regra_criada": "Regra de impressão criada", "regra_alterada": "Regra de impressão alterada",
+    "regra_excluida": "Regra de impressão excluída", "impressao_liberada": "Impressão retida liberada",
+    "impressao_cancelada": "Impressão retida cancelada",
 }
 
 

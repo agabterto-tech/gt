@@ -413,3 +413,4 @@ a.sline:hover strong { color: var(--verde); }
 .add-members textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--linha); border-radius: 8px; resize: vertical; }
 .add-members .btn { justify-self: start; }
 dialog.modal input[type="search"] { width: 100%; margin-bottom: 8px; }
+.card .fbar { box-shadow: none; padding-left: 0; padding-right: 0; }

@@ -52,7 +52,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "driver": "VARCHAR(255)", "port_name": "VARCHAR(255)", "host_address": "VARCHAR(255)",
         "share_name": "VARCHAR(255)", "shared": "BOOLEAN", "comment": "VARCHAR(255)",
         "color_capable": "BOOLEAN", "duplex_default": "VARCHAR(32)", "status": "VARCHAR(64)",
-        "inventory_at": "TIMESTAMP WITH TIME ZONE",
+        "inventory_at": "TIMESTAMP WITH TIME ZONE", "control_mode": "VARCHAR(10) DEFAULT 'off' NOT NULL",
     },
 }
 
