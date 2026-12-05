@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import BalanceTransaction, Department, PrintJob, Printer, PrintServer, User
-from app.routers.reports import _csv, _money
+from app.services.exporter import Col, export
 from app.schemas import (
     AdjustIn,
     BulkIn,
@@ -21,7 +21,7 @@ from app.schemas import (
     UserOut,
     UserUpdate,
 )
-from app.security import Principal, audit, current_principal, require_admin
+from app.security import Principal, audit, current_principal, require
 from app.services import reports, users as svc
 from app.services.ingest import normalize_username
 from app.services.periods import local_range, month_bounds, today_local
@@ -29,11 +29,16 @@ from app.services.periods import local_range, month_bounds, today_local
 router = APIRouter(prefix="/api/v1/users", tags=["usuários"])
 
 
-def _get(db: Session, user_id: int) -> User:
+def _get(db: Session, user_id: int, who: Principal | None = None) -> User:
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or (who is not None and who.departments and user.department_id not in who.departments):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuário não encontrado")
     return user
+
+
+def _scope(stmt, who: Principal):
+    """Gestor com escopo de setores só enxerga os usuários desses setores."""
+    return stmt.where(User.department_id.in_(who.departments)) if who.departments else stmt
 
 
 def _check_department(db: Session, department_id: int | None) -> None:
@@ -42,7 +47,8 @@ def _check_department(db: Session, department_id: int | None) -> None:
 
 
 def _list_query(q: str | None, department_id: int | None, active: bool | None, quota: str | None,
-                start, end):
+                start, end, restricted: bool | None = None, source: str | None = None,
+                min_pages: int | None = None, max_pages: int | None = None):
     lo, hi = local_range(start, end)
     usage = (select(PrintJob.user_id.label("user_id"), func.sum(PrintJob.total_pages).label("pages"),
                     func.sum(PrintJob.cost).label("cost"))
@@ -68,17 +74,31 @@ def _list_query(q: str | None, department_id: int | None, active: bool | None, q
         stmt = stmt.where(User.monthly_page_quota.is_(None))
     elif quota == "exceeded":
         stmt = stmt.where(User.monthly_page_quota.is_not(None), pages >= User.monthly_page_quota)
+    elif quota == "nearing":
+        stmt = stmt.where(User.monthly_page_quota.is_not(None), pages >= User.monthly_page_quota * 0.8,
+                          pages < User.monthly_page_quota)
+    if restricted is not None:
+        stmt = stmt.where(User.restricted.is_(restricted))
+    if source:
+        stmt = stmt.where(User.source == source)
+    if min_pages is not None:
+        stmt = stmt.where(pages >= min_pages)
+    if max_pages is not None:
+        stmt = stmt.where(pages <= max_pages)
     return stmt, pages, cost
 
 
 @router.get("", response_model=Page[UserListItem])
 def list_users(q: str | None = Query(None, max_length=100), department_id: int | None = None,
-               active: bool | None = None, quota: str | None = Query(None, pattern="^(with|without|exceeded)$"),
+               active: bool | None = None, quota: str | None = Query(None, pattern="^(with|without|exceeded|nearing)$"),
+               restricted: bool | None = None, source: str | None = Query(None, pattern="^(auto|ad|manual)$"),
+               min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
                sort: str = Query("username", pattern="^(username|name|pages|cost)$"),
                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
-               db: Session = Depends(get_db), _: Principal = Depends(current_principal)):
+               db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
     start, end = month_bounds(today_local())
-    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end)
+    stmt, pages, cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages)
+    stmt = _scope(stmt, who)
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     order = {"username": User.username, "name": func.lower(func.coalesce(User.display_name, User.username)),
              "pages": pages.desc(), "cost": cost.desc()}[sort]
@@ -91,23 +111,40 @@ def list_users(q: str | None = Query(None, max_length=100), department_id: int |
 
 
 @router.get("/export")
-def export_users(db: Session = Depends(get_db), _: Principal = Depends(current_principal)):
+def export_users(fmt: str = Query("csv", pattern="^(csv|xlsx|pdf)$"), q: str | None = Query(None, max_length=100),
+                 department_id: int | None = None, active: bool | None = None,
+                 quota: str | None = Query(None, pattern="^(with|without|exceeded|nearing)$"),
+                 restricted: bool | None = None, source: str | None = Query(None, pattern="^(auto|ad|manual)$"),
+                 min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
+                 db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
+    """Exporta a lista com os mesmos filtros da tela. O CSV mantém as colunas aceitas pela importação."""
     start, end = month_bounds(today_local())
-    stmt, _pages, _cost = _list_query(None, None, None, None, start, end)
-    rows = db.execute(stmt.order_by(User.username)).all()
+    stmt, _pages, _cost = _list_query(q, department_id, active, quota, start, end, restricted, source, min_pages, max_pages)
+    rows = db.execute(_scope(stmt, who).order_by(User.username)).all()
     bal = svc.balances(db, [r[0] for r in rows])
-    return _csv("usuarios.csv",
-                ["usuario", "nome", "email", "setor", "centro_custo", "matricula", "cota", "ativo", "restrito",
-                 "paginas_mes", "custo_mes", "saldo"],
-                ([u.username, u.display_name, u.email, dept, u.cost_center, u.id_number, u.monthly_page_quota,
-                  "sim" if u.active else "nao", "sim" if u.restricted else "nao", int(p), _money(c),
-                  _money(bal[u.id]) if bal[u.id] is not None else ""] for u, dept, p, c in rows))
+    yes = lambda b: "sim" if b else "nao"  # noqa: E731
+    cols = [Col("usuario"), Col("nome", width=1.6), Col("email", width=1.6), Col("setor", width=1.3),
+            Col("centro_custo"), Col("matricula"), Col("cota", "int"), Col("ativo", width=0.6),
+            Col("restrito", width=0.6), Col("paginas_mes", "int"), Col("custo_mes", "money"), Col("saldo", "money")]
+    if fmt == "pdf":
+        keep = [0, 1, 3, 6, 7, 9, 10, 11]
+        cols = [cols[i] for i in keep]
+    data = []
+    for u, dept, p, c in rows:
+        row = [u.username, u.display_name, u.email, dept, u.cost_center, u.id_number, u.monthly_page_quota,
+               yes(u.active), yes(u.restricted), int(p), Decimal(c), bal[u.id]]
+        data.append([row[i] for i in keep] if fmt == "pdf" else row)
+    filters = {k: str(v) for k, v in {"Busca": q, "Cota": quota, "Origem": source}.items() if v}
+    return export(fmt, filename="usuarios", title="Usuários e consumo do mês", cols=cols, rows=data,
+                  filters=filters, author=who.username)
 
 
 @router.post("", response_model=UserOut, status_code=201)
-def create_user(body: UserCreate, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)):
+def create_user(body: UserCreate, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_usuarios"))):
     username = normalize_username(body.username)
     _check_department(db, body.department_id)
+    if admin.departments and body.department_id not in admin.departments:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Escolha um setor do seu escopo")
     if db.scalar(select(User.id).where(User.username == username)):
         raise HTTPException(status.HTTP_409_CONFLICT, "Já existe um usuário com esse login")
     user = User(**{**body.model_dump(exclude={"username"}), "username": username}, source="manual")
@@ -118,8 +155,10 @@ def create_user(body: UserCreate, db: Session = Depends(get_db), admin: Principa
 
 
 @router.post("/bulk")
-def bulk_action(body: BulkIn, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
-    users = db.scalars(select(User).where(User.id.in_(body.ids))).all()
+def bulk_action(body: BulkIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_usuarios"))) -> dict:
+    if body.action == "add_credit" and not admin.can("gerir_saldo"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão: lançar créditos e débitos de saldo")
+    users = db.scalars(_scope(select(User).where(User.id.in_(body.ids)), admin)).all()
     if not users:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Nenhum usuário encontrado")
     action, value = body.action, body.value
@@ -160,7 +199,7 @@ def bulk_action(body: BulkIn, db: Session = Depends(get_db), admin: Principal = 
 
 
 @router.post("/import")
-def import_users(body: ImportIn, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
+def import_users(body: ImportIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_usuarios"))) -> dict:
     result = svc.import_csv(db, body.csv, body.update_existing, admin.username)
     audit(db, admin, "usuarios_importados", f"{result['created']} novos, {result['updated']} atualizados")
     db.commit()
@@ -168,8 +207,8 @@ def import_users(body: ImportIn, db: Session = Depends(get_db), admin: Principal
 
 
 @router.get("/{user_id}")
-def user_detail(user_id: int, db: Session = Depends(get_db), _: Principal = Depends(current_principal)) -> dict:
-    user = _get(db, user_id)
+def user_detail(user_id: int, db: Session = Depends(get_db), who: Principal = Depends(current_principal)) -> dict:
+    user = _get(db, user_id, who)
     today = today_local()
     m_start, m_end = month_bounds(today)
     d_start = today - timedelta(days=29)
@@ -187,7 +226,7 @@ def user_detail(user_id: int, db: Session = Depends(get_db), _: Principal = Depe
         "month": reports.kpis(db, m_start, m_end, user_id),
         "daily": reports.daily(db, d_start, today, user_id),
         "top_printers": reports.grouped(db, d_start, today, "printer", 5, user_id),
-        "recent_jobs": [{"id": j.id, "printed_at": j.printed_at, "printer": pn, "server": sn, "document": j.document,
+        "recent_jobs": [{"id": j.id, "printed_at": j.printed_at, "printer": pn, "server": sn, "document": j.document if who.can("ver_documentos") else None,
                          "total_pages": j.total_pages, "color": j.color, "cost": j.cost} for j, pn, sn in jobs],
         "transactions": [{"id": t.id, "at": t.at, "amount": t.amount, "comment": t.comment, "actor": t.actor}
                          for t in txs],
@@ -196,11 +235,13 @@ def user_detail(user_id: int, db: Session = Depends(get_db), _: Principal = Depe
 
 @router.patch("/{user_id}", response_model=UserOut)
 def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db),
-                admin: Principal = Depends(require_admin)):
-    user = _get(db, user_id)
+                admin: Principal = Depends(require("gerir_usuarios"))):
+    user = _get(db, user_id, admin)
     changes = body.model_dump(exclude_unset=True)
     if changes.get("department_id") is not None:
         _check_department(db, changes["department_id"])
+    if admin.departments and "department_id" in changes and changes["department_id"] not in admin.departments:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Escolha um setor do seu escopo")
     for field, value in changes.items():
         if isinstance(value, str):
             value = value.strip() or None
@@ -213,8 +254,8 @@ def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db),
 
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: int, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)):
-    user = _get(db, user_id)
+def delete_user(user_id: int, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_usuarios"))):
+    user = _get(db, user_id, admin)
     if db.scalar(select(func.count()).select_from(PrintJob).where(PrintJob.user_id == user_id)):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "O usuário tem histórico de impressões e não pode ser excluído. Desative-o.")
@@ -231,8 +272,8 @@ def delete_user(user_id: int, db: Session = Depends(get_db), admin: Principal = 
 
 @router.post("/{user_id}/adjust", status_code=201)
 def adjust_balance(user_id: int, body: AdjustIn, db: Session = Depends(get_db),
-                   admin: Principal = Depends(require_admin)) -> dict:
-    user = _get(db, user_id)
+                   admin: Principal = Depends(require("gerir_saldo"))) -> dict:
+    user = _get(db, user_id, admin)
     if body.amount == 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Informe um valor diferente de zero")
     svc.add_credit(db, user, body.amount, body.comment, admin.username)

@@ -216,3 +216,39 @@ def test_department_edit_delete_and_viewer_cannot_write(admin, client):
     assert admin.get(f"/api/v1/users/{uid}").json()["user"]["department_id"] is None
     client.cookies.clear()
     assert client.post("/api/v1/users", json={"username": "x"}).status_code == 401
+
+
+def test_job_filters_apply_to_jobs_dashboard_and_reports(admin):
+    send(admin, [job(1, pages=1, copies=1), job(2, user="maria", color=True, pages=10, copies=1, printer="COLOR-01",
+                                                  document="Relatorio Anual.pdf", client="WS0099"),
+                 job(3, user="maria", pages=4, copies=1)])
+    by_color = admin.get("/api/v1/jobs", params={"color": "true"}).json()
+    assert by_color["total"] == 1 and by_color["items"][0]["printer"] == "COLOR-01"
+    assert admin.get("/api/v1/jobs", params={"min_pages": 5}).json()["total"] == 1
+    assert admin.get("/api/v1/jobs", params={"max_pages": 4}).json()["total"] == 2
+    assert admin.get("/api/v1/jobs", params={"document": "relatorio"}).json()["total"] == 1
+    assert admin.get("/api/v1/jobs", params={"client_host": "ws0099"}).json()["total"] == 1
+    top = admin.get("/api/v1/jobs", params={"sort": "pages"}).json()["items"][0]
+    assert top["total_pages"] == 10
+    d = admin.get("/api/v1/dashboard", params={"color": "true"}).json()
+    assert d["kpis"]["jobs"] == 1 and d["kpis"]["pages"] == 10
+    rep = admin.get("/api/v1/reports/user", params={"min_pages": 5}).json()["rows"]
+    assert [r["name"] for r in rep] == ["maria"]
+    assert admin.get("/api/v1/jobs", params={"min_pages": -1}).status_code == 422
+
+
+def test_audit_filters(admin):
+    admin.post("/api/v1/departments", json={"name": "Financeiro"})
+    assert admin.get("/api/v1/audit/actions").json()
+    rows = admin.get("/api/v1/audit", params={"q": "financeiro"}).json()
+    assert all("financeiro" in (r["detail"] or "").lower() for r in rows)
+    assert admin.get("/api/v1/audit", params={"actor": "naoexiste"}).json() == []
+
+
+def test_user_list_filters(admin):
+    send(admin, [job(1, pages=10, copies=1), job(2, user="maria", pages=1, copies=1)])
+    assert admin.get("/api/v1/users", params={"min_pages": 5}).json()["total"] == 1
+    assert admin.get("/api/v1/users", params={"max_pages": 5}).json()["total"] >= 1
+    assert admin.get("/api/v1/users", params={"restricted": "true"}).json()["total"] == 0
+    assert admin.get("/api/v1/users", params={"quota": "nearing"}).status_code == 200
+    assert admin.get("/api/v1/users", params={"source": "xx"}).status_code == 422

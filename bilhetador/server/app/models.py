@@ -234,3 +234,22 @@ class AlertState(Base):
     severity: Mapped[str] = mapped_column(String(16))
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_sent: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PanelAccount(Base):
+    """Acesso ao painel: perfil, permissões e escopo de setores (vazio = todos)."""
+
+    __tablename__ = "panel_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(128), unique=True)
+    display_name: Mapped[str | None] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(255))
+    auth: Mapped[str] = mapped_column(String(8), default="ad")  # ad | local
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16), default="consulta")
+    permissions: Mapped[str] = mapped_column(String(512), default="")
+    department_ids: Mapped[str] = mapped_column(String(512), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

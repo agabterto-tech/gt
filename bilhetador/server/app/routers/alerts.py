@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import AlertRecipient
 from app.schemas import RecipientIn, RecipientUpdate
-from app.security import Principal, audit, current_principal, require_admin
+from app.security import Principal, audit, current_principal, require
 from app.services import alerts as svc
 from app.services.mailer import Alert, smtp_configured
 
@@ -38,7 +38,7 @@ def current_alerts(db: Session = Depends(get_db), _: Principal = Depends(current
 
 
 @router.post("/run")
-def run_now(db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
+def run_now(db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     result = svc.run_alerts(db, get_settings(), force=True)
     audit(db, admin, "alertas_verificados", str(result))
     db.commit()
@@ -46,7 +46,7 @@ def run_now(db: Session = Depends(get_db), admin: Principal = Depends(require_ad
 
 
 @router.post("/test")
-def send_test(body: dict | None = None, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
+def send_test(body: dict | None = None, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     settings = get_settings()
     if not smtp_configured(settings):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "SMTP não configurado (BILHETADOR_SMTP_HOST).")
@@ -79,7 +79,7 @@ def list_recipients(db: Session = Depends(get_db), _: Principal = Depends(curren
 
 
 @router.post("/recipients", status_code=201)
-def add_recipient(body: RecipientIn, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)) -> dict:
+def add_recipient(body: RecipientIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     r = AlertRecipient(email=body.email.strip().lower(), name=body.name, topics=",".join(body.topics), active=body.active)
     db.add(r)
     try:
@@ -94,7 +94,7 @@ def add_recipient(body: RecipientIn, db: Session = Depends(get_db), admin: Princ
 
 @router.patch("/recipients/{rid}")
 def update_recipient(rid: int, body: RecipientUpdate, db: Session = Depends(get_db),
-                     admin: Principal = Depends(require_admin)) -> dict:
+                     admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     r = db.get(AlertRecipient, rid)
     if r is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Destinatário não encontrado")
@@ -111,7 +111,7 @@ def update_recipient(rid: int, body: RecipientUpdate, db: Session = Depends(get_
 
 
 @router.delete("/recipients/{rid}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_recipient(rid: int, db: Session = Depends(get_db), admin: Principal = Depends(require_admin)):
+def delete_recipient(rid: int, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))):
     r = db.get(AlertRecipient, rid)
     if r is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Destinatário não encontrado")

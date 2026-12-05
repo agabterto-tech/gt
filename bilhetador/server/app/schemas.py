@@ -74,6 +74,57 @@ class Me(BaseModel):
     username: str
     display_name: str
     role: str
+    permissions: list[str] = []
+    departments: list[int] = []
+
+
+AccessRole = Literal["admin", "gestor", "operador", "consulta", "personalizado"]
+
+
+class AccountIn(BaseModel):
+    username: str = Field(min_length=2, max_length=128, pattern=r"^[A-Za-z0-9._@\\-]+$")
+    display_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    auth: Literal["ad", "local"] = "ad"
+    password: str | None = Field(default=None, min_length=10, max_length=128)
+    role: AccessRole = "consulta"
+    permissions: list[str] = []
+    department_ids: list[int] = []
+    active: bool = True
+
+
+class AccountUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    auth: Literal["ad", "local"] | None = None
+    role: AccessRole | None = None
+    permissions: list[str] | None = None
+    department_ids: list[int] | None = None
+    active: bool | None = None
+
+
+class PasswordIn(BaseModel):
+    password: str = Field(min_length=10, max_length=128)
+
+
+class PrinterCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    server_id: int | None = None
+    location: str | None = Field(default=None, max_length=255)
+    is_color: bool = False
+    cost_mono: Decimal | None = Field(default=None, ge=0, le=1000, decimal_places=4)
+    cost_color: Decimal | None = Field(default=None, ge=0, le=1000, decimal_places=4)
+
+
+class ManualJobIn(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    printer_id: int
+    pages: int = Field(ge=1, le=100_000)
+    copies: int = Field(default=1, ge=1, le=10_000)
+    color: bool = False
+    duplex: bool | None = None
+    document: str | None = Field(default=None, max_length=255)
+    printed_at: datetime | None = None
 
 
 # ---------- cadastros ----------
@@ -215,6 +266,8 @@ class DepartmentUpdate(BaseModel):
 class JobOut(BaseModel):
     id: int
     printed_at: datetime
+    user_id: int | None = None
+    printer_id: int | None = None
     username: str
     display_name: str | None
     department: str | None
