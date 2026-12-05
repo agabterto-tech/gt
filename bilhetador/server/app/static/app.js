@@ -97,6 +97,7 @@ function startApp() {
   });
   if (!state.start) setRange("month");
   route();
+  if (!isPortal()) applyBrand();
   if (!isPortal()) { refreshBadge(); clearInterval(state.badgeTimer); state.badgeTimer = setInterval(refreshBadge, 120000); }
 }
 async function refreshBadge() {
@@ -288,6 +289,7 @@ const VIEWS = {
   grupos: { title: "Grupos de usuários", eyebrow: "Cadastros", period: false, render: viewGroups },
   agendados: { title: "Relatórios agendados", eyebrow: "Análise", period: false, render: viewSchedules },
   controle: { title: "Controle de impressão", eyebrow: "Controle", period: false, render: viewControl },
+  identidade: { title: "Identidade dos relatórios", eyebrow: "Segurança", period: false, render: viewBranding },
 };
 const isPortal = () => state.me?.role === "usuario";
 window.addEventListener("hashchange", route);
@@ -1631,6 +1633,51 @@ async function heldCard() {
         h("button", { class: "btn primary sm", onclick: () => op(j, "release") }, "Imprimir agora"),
         h("button", { class: "btn sm", onclick: () => op(j, "cancel") }, "Cancelar")) : null) },
     ], rows));
+}
+
+/* ---------- identidade dos relatórios ---------- */
+async function viewBranding() {
+  const b = await api("/api/v1/branding");
+  const preview = h("div", { class: "logo-preview" });
+  const paintLogo = (has) => preview.replaceChildren(has
+    ? h("img", { src: `/api/v1/branding/logo?t=${Date.now()}`, alt: "Logo atual dos relatórios" })
+    : h("span", { class: "muted small" }, "Nenhum logo cadastrado. Os relatórios saem com o nome da instituição e uma faixa verde."));
+  paintLogo(b.has_logo);
+  const file = h("input", { type: "file", accept: "image/png,image/jpeg", "aria-label": "Arquivo do logo" });
+  file.addEventListener("change", async () => {
+    const f = file.files[0];
+    if (!f) return;
+    try {
+      const res = await fetch("/api/v1/branding/logo", { method: "POST", credentials: "same-origin", headers: { "Content-Type": f.type || "image/png" }, body: f });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Erro ${res.status}`);
+      toast("Logo atualizado."); paintLogo(true);
+    } catch (err) { toast(err.message, true); }
+    file.value = "";
+  });
+  const form = h("form", { class: "brand-form", onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api("/api/v1/branding", { method: "PUT", body: { org_name: f.get("org_name"), unit_name: f.get("unit_name"), footer_text: f.get("footer_text") || null } });
+      toast("Identidade salva."); applyBrand();
+    } catch (err) { toast(err.message, true); }
+  } },
+  h("label", {}, "Instituição", h("input", { name: "org_name", value: b.org_name, required: true, maxlength: 128 })),
+  h("label", {}, "Área responsável", h("input", { name: "unit_name", value: b.unit_name, required: true, maxlength: 160 })),
+  h("label", {}, "Rodapé (classificação do documento)", h("input", { name: "footer_text", value: b.footer_text || "", maxlength: 255, placeholder: "Documento interno - uso restrito" })),
+  h("div", { class: "toolbar" }, h("button", { class: "btn primary sm" }, "Salvar"),
+    h("button", { type: "button", class: "btn sm", onclick: () => download(`/api/v1/reports/department?${qs({ fmt: "pdf" })}`) }, "Baixar PDF de exemplo"),
+    h("button", { type: "button", class: "btn sm", onclick: () => download(`/api/v1/reports/department?${qs({ fmt: "xlsx" })}`) }, "Excel de exemplo")));
+  return h("div", { class: "grid two" },
+    card("Cabeçalho e rodapé", null, h("p", { class: "muted small" }, "Aparece em todos os PDFs e planilhas: relatórios, extrato, auditoria, cotas e os enviados por e-mail."), form),
+    card("Logo", null, preview,
+      h("label", { class: "btn sm file-btn" }, "Enviar logo (PNG ou JPEG, até 1 MB)", file),
+      h("p", { class: "muted small" }, "Use o arquivo oficial fornecido pelo Marketing, de preferência PNG com fundo transparente, na horizontal. A imagem é regravada e reduzida para 600 px."),
+      h("button", { class: "btn danger sm", onclick: () => confirmBox("Remover logo", "Os relatórios voltam a sair só com o nome da instituição.", "Remover",
+        async () => { await api("/api/v1/branding/logo", { method: "DELETE" }); toast("Logo removido."); paintLogo(false); }, true) }, "Remover logo")));
+}
+async function applyBrand() {
+  try { const b = await api("/api/v1/branding"); $(".brand span").textContent = b.org_name; } catch { /* portal ou offline */ }
 }
 
 $("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));

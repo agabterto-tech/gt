@@ -17,7 +17,7 @@ def test_reports_export_all_formats(admin, by):
     xlsx = admin.get(f"/api/v1/reports/{by}", params={"fmt": "xlsx"})
     assert xlsx.headers["content-type"] == XLSX
     ws = load_workbook(io.BytesIO(xlsx.content)).active
-    assert "Consumo por" in ws["A1"].value
+    assert ws["A1"].value == "Unimed São Carlos" and "Consumo por" in ws["A3"].value
 
 
 def test_audit_report_pdf_and_excel_with_filters(admin):

@@ -164,3 +164,9 @@ Tudo vem **desligado**. O controle é ligado fila por fila em *Controle de impre
 7. Logs no servidor Windows: `C:\ProgramData\Bilhetador\logs\control.log`.
 
 Limitações: o Windows não informa a cor de cada trabalho na fila, então a regra de cor usa a configuração padrão da fila; o número de cópias é lido depois, na bilhetagem. Para desligar tudo de uma vez, volte as filas para *Desligado* (o agente para de agir em até 1 minuto).
+
+## Identidade dos relatórios
+
+Todos os PDFs e planilhas (relatórios, extrato, cotas, auditoria, acessos e os enviados por e-mail) saem com o cabeçalho institucional: logo, **Unimed São Carlos**, **TI - Infraestrutura, Redes e Operações**, data e autor da emissão, e no rodapé a classificação do documento, o hash de integridade e a paginação. O PDF termina com campos de assinatura (responsável e conferência).
+
+Para ajustar: *Segurança > Identidade dos relatórios* (permissão *Gerir acessos*). O logo é enviado ali mesmo (PNG ou JPEG até 1 MB, regravado e reduzido para 600 px) e fica guardado no banco, sem arquivo no servidor.
