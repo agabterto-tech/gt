@@ -2,7 +2,7 @@
 import csv
 import io
 from collections.abc import Iterable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -238,6 +238,61 @@ def quotas(month: date | None = None, db: Session = Depends(get_db),
         data["users"] = [u for u in data["users"] if u["department_id"] in who.departments]
         data["departments"] = [d for d in data["departments"] if d["id"] in who.departments]
     return data
+
+
+STARTED_AT = datetime.now(UTC)
+
+
+@router.get("/status")
+def system_status(db: Session = Depends(get_db), who: Principal = Depends(require("ver_relatorios"))) -> dict:
+    """Visão ao vivo no estilo do painel do PaperCut: estado do sistema, impacto ambiental, 30 dias e atividade."""
+    from app.services import alerts as alert_svc
+
+    settings = get_settings()
+    today = today_local()
+    scope = (PrintJob.department_id.in_(who.departments),) if who.departments else ()
+    lo, hi = local_range(today, today)
+    today_cond = (PrintJob.printed_at >= lo, PrintJob.printed_at < hi, *scope)
+    pages_today, jobs_today, clients_today = db.execute(
+        select(func.coalesce(func.sum(PrintJob.total_pages), 0), func.count(PrintJob.id),
+               func.count(func.distinct(PrintJob.client_host))).where(*today_cond)).one()
+    total_pages, first_job = db.execute(
+        select(func.coalesce(func.sum(PrintJob.total_pages), 0), func.min(PrintJob.printed_at)).where(*scope)).one()
+    duplex_pages = db.scalar(select(func.coalesce(func.sum(PrintJob.total_pages), 0))
+                             .where(PrintJob.duplex.is_(True), *scope)) or 0
+    sheets = int(total_pages) - int(duplex_pages) // 2   # frente e verso economiza meia folha por página
+    per_printer = dict(db.execute(select(PrintJob.printer_id, func.sum(PrintJob.total_pages))
+                                  .where(*today_cond).group_by(PrintJob.printer_id)).all())
+    printers = db.execute(select(Printer, PrintServer.name).join(PrintServer, PrintServer.id == Printer.server_id)
+                          .where(Printer.active.is_(True)).order_by(Printer.name)).all()
+    found = alert_svc.evaluate(db, settings)
+    recent = db.execute(_jobs_query(today - timedelta(days=1), today, None, tuple(scope))
+                        .order_by(PrintJob.printed_at.desc()).limit(12)).all()
+    servers = reports.servers_status(db)
+    users_count = db.scalar(select(func.count()).select_from(User).where(
+        User.active.is_(True), *((User.department_id.in_(who.departments),) if who.departments else ()))) or 0
+    up = datetime.now(UTC) - STARTED_AT
+    return {
+        "status": {
+            "uptime_seconds": int(up.total_seconds()), "users": users_count, "printers": len(printers),
+            "servers": len(servers), "servers_online": sum(s["online"] for s in servers),
+            "errors": sum(a.severity == "critico" for a in found), "warnings": sum(a.severity == "atencao" for a in found),
+            "total_pages": int(total_pages), "pages_today": int(pages_today), "jobs_today": jobs_today,
+            "active_clients_today": clients_today,
+        },
+        "environment": {
+            "since": first_job, "sheets": sheets,
+            "trees": round(sheets / settings.eco_sheets_per_tree, 2),
+            "co2_kg": round(sheets * settings.eco_co2_g_per_sheet / 1000, 1),
+            "bulb_hours": round(sheets * settings.eco_wh_per_sheet / 60, 0),
+            "factors": {"sheets_per_tree": settings.eco_sheets_per_tree, "co2_g_per_sheet": settings.eco_co2_g_per_sheet,
+                        "wh_per_sheet": settings.eco_wh_per_sheet},
+        },
+        "last30": reports.daily(db, today - timedelta(days=29), today, where=scope),
+        "printers": [{"id": p.id, "name": p.name, "server": sn, "location": p.location, "status": p.status,
+                      "pages_today": int(per_printer.get(p.id, 0))} for p, sn in printers],
+        "activity": [_to_out(r, who.can("ver_documentos")).model_dump() for r in recent],
+    }
 
 
 @router.get("/quotas/export")
