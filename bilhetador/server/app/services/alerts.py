@@ -2,11 +2,11 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models import AlertRecipient, AlertState, Printer, PrinterSupply, PrintServer, SupplyItem
+from app.models import AlertIncident, AlertRecipient, AlertState, Printer, PrinterSupply, PrintServer, SupplyItem, SupplyReading
 from app.services import reports
 from app.services.mailer import (
     RANK, Alert, render_html, render_text, send_mail, smtp_configured, subject_for,
@@ -23,6 +23,13 @@ STATUS_LABEL = {"Error": "com erro", "PaperJam": "com papel atolado", "PaperOut"
                 "UserIntervention": "aguardando intervenção", "PaperProblem": "com problema de papel",
                 "OutOfMemory": "sem memória", "Offline": "offline", "TonerLow": "com toner baixo",
                 "NotAvailable": "indisponível"}
+STATUS_ACTION = {"PaperJam": "Retirar o papel atolado e conferir o trajeto do papel.",
+                 "PaperOut": "Abastecer a bandeja de papel.", "NoToner": "Trocar o toner e registrar a saída do estoque.",
+                 "TonerLow": "Separar toner de reposição.", "DoorOpen": "Fechar a tampa indicada no painel da impressora.",
+                 "OutputBinFull": "Esvaziar a bandeja de saída.", "Offline": "Verificar energia, cabo de rede e IP da impressora.",
+                 "Error": "Ver o código de erro no painel da impressora; se persistir, abrir chamado com o fornecedor.",
+                 "UserIntervention": "Atender a mensagem exibida no painel da impressora.",
+                 "OutOfMemory": "Reiniciar a impressora; documentos muito grandes podem precisar ser divididos."}
 KIND_LABEL = {"toner": "Toner", "cilindro": "Cilindro", "fusor": "Fusor", "residuo": "Coletor de resíduo",
               "tinta": "Tinta", "outro": "Insumo", "papel": "Papel"}
 
@@ -45,7 +52,9 @@ def evaluate(db: Session, settings: Settings) -> list[Alert]:
         where = f" · {printer.location}" if printer.location else ""
         alerts.append(Alert(f"insumo:{printer.id}:{sup.name}", "insumos", sev,
                             f"{sup.name} em {sup.level_pct}% — {printer.name}",
-                            f"{KIND_LABEL.get(sup.kind, 'Insumo')}{where}. Providencie a troca."))
+                            f"{KIND_LABEL.get(sup.kind, 'Insumo')}{where}.", ref_kind="printer", ref_id=printer.id,
+                            action=("Trocar agora e registrar a saída do estoque para esta impressora." if sev == "critico"
+                                    else "Separar o insumo no almoxarifado e programar a troca.")))
 
     # 2) Estoque
     for item in db.scalars(select(SupplyItem).where(SupplyItem.active.is_(True))):
@@ -53,8 +62,9 @@ def evaluate(db: Session, settings: Settings) -> list[Alert]:
             sev = "critico" if item.quantity <= 0 else "atencao"
             alerts.append(Alert(f"estoque:{item.id}", "estoque", sev,
                                 f"Estoque de {item.name}: {item.quantity} {item.unit}",
-                                f"Mínimo configurado: {item.min_quantity} {item.unit}. "
-                                + ("Estoque zerado." if item.quantity <= 0 else "Reponha para evitar falta.")))
+                                f"Mínimo configurado: {item.min_quantity} {item.unit}."
+                                + (" Estoque zerado." if item.quantity <= 0 else ""), ref_kind="item", ref_id=item.id,
+                                action="Abrir pedido de compra e registrar a entrada quando chegar."))
 
     # 3) Cotas (agregadas para não gerar centenas de alertas)
     q = reports.quota_status(db, today_local())
@@ -63,12 +73,14 @@ def evaluate(db: Session, settings: Settings) -> list[Alert]:
         alerts.append(Alert("cotas:usuarios:excedida", "cotas", "atencao",
                             f"{len(over_users)} usuário(s) acima da cota mensal", "Cota de páginas excedida no mês.",
                             [f"{u['display_name'] or u['username']}: {u['used']} de {u['quota']} páginas" for u in over_users[:15]]
-                            + ([f"... e mais {len(over_users) - 15}"] if len(over_users) > 15 else [])))
+                            + ([f"... e mais {len(over_users) - 15}"] if len(over_users) > 15 else []),
+                            ref_kind="quota", action="Avaliar com os gestores: ajustar a cota ou orientar os usuários."))
     for d in q["departments"]:
         if d["status"] in ("excedida", "alerta"):
             alerts.append(Alert(f"cotas:setor:{d['id']}", "cotas", "critico" if d["status"] == "excedida" else "atencao",
                                 f"Setor {d['name']} em {d['pct']:.0f}% da cota",
-                                f"{d['used']} de {d['quota']} páginas no mês."))
+                                f"{d['used']} de {d['quota']} páginas no mês.", ref_kind="department", ref_id=d["id"],
+                                action="Avisar o gestor do setor; se necessário, revisar a cota."))
 
     # 4) Servidores de impressão sem contato do agente
     limit = timedelta(minutes=settings.alert_agent_silence_minutes)
@@ -77,11 +89,13 @@ def evaluate(db: Session, settings: Settings) -> list[Alert]:
         created = _aware(srv.created_at) or now
         if seen is None and now - created > limit:
             alerts.append(Alert(f"servidor:{srv.id}", "servidores", "critico", f"Servidor {srv.name} nunca enviou dados",
-                                "Confira a instalação do agente e a chave de acesso."))
+                                "O agente ainda não se comunicou com o painel.", ref_kind="server", ref_id=srv.id,
+                                action="Conferir a instalação do agente, a chave e o acesso HTTPS ao painel."))
         elif seen is not None and now - seen > limit:
             mins = int((now - seen).total_seconds() // 60)
             alerts.append(Alert(f"servidor:{srv.id}", "servidores", "critico", f"Servidor {srv.name} sem contato há {mins} min",
-                                "As impressões deste servidor não estão sendo contabilizadas."))
+                                "As impressões deste servidor não estão sendo contabilizadas.", ref_kind="server", ref_id=srv.id,
+                                action="Verificar se o servidor está ligado, a tarefa \"Bilhetador Agent\" e o log em C:\\ProgramData\\Bilhetador\\logs."))
 
     # 5) Estado das impressoras (inventário recente)
     fresh = now - timedelta(hours=3)
@@ -93,7 +107,8 @@ def evaluate(db: Session, settings: Settings) -> list[Alert]:
             sev = "critico" if p.status in CRITICAL_PRINTER_STATUS else "atencao"
             alerts.append(Alert(f"impressora:{p.id}:{p.status}", "impressoras", sev,
                                 f"Impressora {p.name} {STATUS_LABEL.get(p.status, p.status)}",
-                                p.location or p.host_address or ""))
+                                " · ".join(x for x in (p.location, p.host_address) if x), ref_kind="printer", ref_id=p.id,
+                                action=STATUS_ACTION.get(p.status, "Verificar a impressora no local.")))
     return alerts
 
 
@@ -125,18 +140,31 @@ def run_alerts(db: Session, settings: Settings | None = None, *, force: bool = F
     for a in alerts:
         st = states.get(a.key)
         if st is None:
-            states[a.key] = st = AlertState(key=a.key, severity=a.severity, first_seen=now)
+            inc = AlertIncident(key=a.key, topic=a.topic, severity=a.severity, title=a.title[:255],
+                                detail=(a.detail or "")[:512] or None, ref_kind=a.ref_kind, ref_id=a.ref_id, opened_at=now)
+            db.add(inc)
+            db.flush()
+            states[a.key] = st = AlertState(key=a.key, severity=a.severity, first_seen=now, incident_id=inc.id, notify_count=0)
             db.add(st)
             due.append(a)
             continue
         last = _aware(st.last_sent)
-        if force or last is None or RANK[a.severity] > RANK[st.severity] or now - last >= reminder:
+        worse = RANK[a.severity] > RANK[st.severity]
+        if worse:   # agravou: avisa mesmo se já reconhecido
+            st.acknowledged_by = st.acknowledged_at = st.ack_comment = None
+            inc = db.get(AlertIncident, st.incident_id) if st.incident_id else None
+            if inc is not None:
+                inc.severity, inc.title = a.severity, a.title[:255]
+        if force or last is None or worse or (st.acknowledged_at is None and now - last >= reminder):
             due.append(a)
         st.severity = a.severity
     active = {a.key for a in alerts}
     for key, st in states.items():
         if key not in active:
-            db.delete(st)  # resolvido: se voltar a ocorrer, avisa de novo
+            inc = db.get(AlertIncident, st.incident_id) if st.incident_id else None
+            if inc is not None and inc.resolved_at is None:
+                inc.resolved_at = now
+            db.delete(st)  # resolvido: se voltar a ocorrer, abre nova ocorrência e avisa de novo
 
     sent_to = 0
     if due and smtp_configured(settings):
@@ -153,6 +181,13 @@ def run_alerts(db: Session, settings: Settings | None = None, *, force: bool = F
             except Exception:  # noqa: BLE001 - uma falha de SMTP não pode derrubar o agendador
                 log.exception("Falha ao enviar alerta para %s", r.email)
         for key in delivered:
-            states[key].last_sent = now
+            st = states[key]
+            st.last_sent = now
+            st.notify_count = (st.notify_count or 0) + 1
+            inc = db.get(AlertIncident, st.incident_id) if st.incident_id else None
+            if inc is not None:
+                inc.notify_count = st.notify_count
+    # histórico de leituras de toner: mantém 400 dias
+    db.execute(delete(SupplyReading).where(SupplyReading.at < now - timedelta(days=400)))
     db.commit()
     return {"alerts": len(alerts), "due": len(due), "emails": sent_to}

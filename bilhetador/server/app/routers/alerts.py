@@ -1,15 +1,19 @@
 """Alertas: lista ao vivo, destinatários de e-mail, teste e verificação manual."""
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import AlertRecipient
+from app.models import AlertIncident, AlertRecipient, AlertState
 from app.schemas import RecipientIn, RecipientUpdate
 from app.security import Principal, audit, current_principal, require
 from app.services import alerts as svc
+from app.services.exporter import Col, export
 from app.services.mailer import Alert, smtp_configured
 
 router = APIRouter(prefix="/api/v1/alerts", tags=["alertas"])
@@ -24,6 +28,7 @@ def _recipient(r: AlertRecipient) -> dict:
 def current_alerts(db: Session = Depends(get_db), _: Principal = Depends(current_principal)) -> dict:
     settings = get_settings()
     items = svc.evaluate(db, settings)
+    states = {st.key: st for st in db.scalars(select(AlertState))}
     order = {"critico": 0, "atencao": 1}
     items.sort(key=lambda a: (order[a.severity], a.topic, a.title))
     return {
@@ -32,9 +37,138 @@ def current_alerts(db: Session = Depends(get_db), _: Principal = Depends(current
         "thresholds": {"warn": settings.alert_supply_warn_pct, "crit": settings.alert_supply_crit_pct},
         "critical": sum(a.severity == "critico" for a in items),
         "warning": sum(a.severity == "atencao" for a in items),
-        "alerts": [{"key": a.key, "topic": a.topic, "severity": a.severity, "title": a.title,
-                    "detail": a.detail, "lines": a.lines} for a in items],
+        "acknowledged": sum(1 for a in items if (st := states.get(a.key)) and st.acknowledged_at),
+        "resolved_7d": db.scalar(select(func.count()).select_from(AlertIncident).where(
+            AlertIncident.resolved_at >= datetime.now(UTC) - timedelta(days=7))) or 0,
+        "alerts": [_alert_out(a, states.get(a.key)) for a in items],
     }
+
+
+def _alert_out(a: Alert, st: AlertState | None) -> dict:
+    return {"key": a.key, "topic": a.topic, "topic_label": TOPIC_LABELS.get(a.topic, a.topic), "severity": a.severity,
+            "title": a.title, "detail": a.detail, "lines": a.lines, "action": a.action, "ref_kind": a.ref_kind,
+            "ref_id": a.ref_id, "first_seen": st.first_seen if st else None, "last_sent": st.last_sent if st else None,
+            "notify_count": (st.notify_count or 0) if st else 0, "incident_id": st.incident_id if st else None,
+            "acknowledged_by": st.acknowledged_by if st else None, "acknowledged_at": st.acknowledged_at if st else None,
+            "ack_comment": st.ack_comment if st else None}
+
+
+TOPIC_LABELS = {"insumos": "Toner nas impressoras", "estoque": "Estoque", "cotas": "Cotas",
+                "servidores": "Servidores de impressão", "impressoras": "Falhas de impressora"}
+
+
+class AckIn(BaseModel):
+    key: str = Field(min_length=1, max_length=190)
+    comment: str | None = Field(default=None, max_length=255)
+
+
+@router.post("/ack")
+def acknowledge(body: AckIn, db: Session = Depends(get_db), who: Principal = Depends(require("gerir_alertas"))) -> dict:
+    """Reconhecer: alguém está tratando. Suspende lembretes por e-mail até piorar ou resolver."""
+    current = {a.key: a for a in svc.evaluate(db, get_settings())}
+    a = current.get(body.key)
+    if a is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Esse alerta não está mais ativo")
+    st = db.get(AlertState, body.key)
+    now = datetime.now(UTC)
+    if st is None:   # verificação automática ainda não rodou: abre a ocorrência agora
+        inc = AlertIncident(key=a.key, topic=a.topic, severity=a.severity, title=a.title[:255],
+                            detail=(a.detail or "")[:512] or None, ref_kind=a.ref_kind, ref_id=a.ref_id, opened_at=now)
+        db.add(inc)
+        db.flush()
+        st = AlertState(key=a.key, severity=a.severity, first_seen=now, incident_id=inc.id, notify_count=0)
+        db.add(st)
+    st.acknowledged_by, st.acknowledged_at = who.username, now
+    st.ack_comment = (body.comment or "").strip() or None
+    inc = db.get(AlertIncident, st.incident_id) if st.incident_id else None
+    if inc is not None:
+        inc.acknowledged_by, inc.acknowledged_at, inc.ack_comment = st.acknowledged_by, now, st.ack_comment
+    audit(db, who, "alerta_reconhecido", f"{a.title}" + (f": {st.ack_comment}" if st.ack_comment else ""))
+    db.commit()
+    return _alert_out(a, st)
+
+
+@router.delete("/ack")
+def unacknowledge(key: str = Query(..., max_length=190), db: Session = Depends(get_db),
+                  who: Principal = Depends(require("gerir_alertas"))) -> dict:
+    st = db.get(AlertState, key)
+    if st is None or st.acknowledged_at is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Alerta não reconhecido")
+    st.acknowledged_by = st.acknowledged_at = st.ack_comment = None
+    inc = db.get(AlertIncident, st.incident_id) if st.incident_id else None
+    if inc is not None:
+        inc.acknowledged_by = inc.acknowledged_at = inc.ack_comment = None
+    audit(db, who, "alerta_reconhecido", f"{key}: reconhecimento desfeito")
+    db.commit()
+    return {"key": key}
+
+
+def _history_query(days: int, topic: str | None, severity: str | None, state: str | None, q: str | None,
+                   ref_kind: str | None = None, ref_id: int | None = None):
+    stmt = select(AlertIncident).where(AlertIncident.opened_at >= datetime.now(UTC) - timedelta(days=days))
+    if topic:
+        stmt = stmt.where(AlertIncident.topic == topic)
+    if severity:
+        stmt = stmt.where(AlertIncident.severity == severity)
+    if state == "open":
+        stmt = stmt.where(AlertIncident.resolved_at.is_(None))
+    elif state == "resolved":
+        stmt = stmt.where(AlertIncident.resolved_at.is_not(None))
+    if q:
+        stmt = stmt.where(AlertIncident.title.ilike(f"%{q}%"))
+    if ref_kind and ref_id:
+        stmt = stmt.where(AlertIncident.ref_kind == ref_kind, AlertIncident.ref_id == ref_id)
+    return stmt.order_by(AlertIncident.opened_at.desc())
+
+
+def incident_out(i: AlertIncident) -> dict:
+    end = i.resolved_at or datetime.now(UTC)
+    opened = i.opened_at if i.opened_at.tzinfo else i.opened_at.replace(tzinfo=UTC)
+    end = end if end.tzinfo else end.replace(tzinfo=UTC)
+    return {"id": i.id, "key": i.key, "topic": i.topic, "topic_label": TOPIC_LABELS.get(i.topic, i.topic),
+            "severity": i.severity, "title": i.title, "detail": i.detail, "ref_kind": i.ref_kind, "ref_id": i.ref_id,
+            "opened_at": i.opened_at, "resolved_at": i.resolved_at, "duration_min": int((end - opened).total_seconds() // 60),
+            "acknowledged_by": i.acknowledged_by, "acknowledged_at": i.acknowledged_at, "ack_comment": i.ack_comment,
+            "notify_count": i.notify_count}
+
+
+@router.get("/history")
+def history(days: int = Query(30, ge=1, le=400), topic: str | None = Query(None, max_length=16),
+            severity: str | None = Query(None, pattern="^(critico|atencao)$"), state: str | None = Query(None, pattern="^(open|resolved)$"),
+            q: str | None = Query(None, max_length=100), ref_kind: str | None = Query(None, max_length=16), ref_id: int | None = None,
+            limit: int = Query(300, ge=1, le=2000), db: Session = Depends(get_db),
+            _: Principal = Depends(current_principal)) -> list[dict]:
+    rows = db.scalars(_history_query(days, topic, severity, state, q, ref_kind, ref_id).limit(limit)).all()
+    return [incident_out(i) for i in rows]
+
+
+def _dur(m: int) -> str:
+    return f"{m // 1440}d {m % 1440 // 60}h" if m >= 1440 else f"{m // 60}h {m % 60}min" if m >= 60 else f"{m} min"
+
+
+@router.get("/history/export")
+def export_history(fmt: str = Query("pdf", pattern="^(csv|xlsx|pdf)$"), days: int = Query(30, ge=1, le=400),
+                   topic: str | None = Query(None, max_length=16), severity: str | None = Query(None, pattern="^(critico|atencao)$"),
+                   state: str | None = Query(None, pattern="^(open|resolved)$"), q: str | None = Query(None, max_length=100),
+                   db: Session = Depends(get_db), who: Principal = Depends(current_principal)):
+    rows = [incident_out(i) for i in db.scalars(_history_query(days, topic, severity, state, q).limit(20_000))]
+    sev = {"critico": "Crítico", "atencao": "Atenção"}
+    resolved = [r for r in rows if r["resolved_at"]]
+    mttr = sum(r["duration_min"] for r in resolved) // len(resolved) if resolved else 0
+    acked = [r for r in rows if r["acknowledged_at"]]
+    summary = [("Ocorrências", str(len(rows))), ("Críticas", str(sum(r["severity"] == "critico" for r in rows))),
+               ("Em aberto", str(len(rows) - len(resolved))), ("Tempo médio até resolver", _dur(mttr) if resolved else "-"),
+               ("Reconhecidas", str(len(acked)))]
+    filters = {k: v for k, v in {"Período": f"últimos {days} dias", "Tipo": TOPIC_LABELS.get(topic or "", None),
+               "Gravidade": sev.get(severity or ""), "Situação": {"open": "Em aberto", "resolved": "Resolvidas"}.get(state or ""),
+               "Texto": q}.items() if v}
+    data = [[r["opened_at"], sev.get(r["severity"], r["severity"]), r["topic_label"], r["title"], r["resolved_at"],
+             _dur(r["duration_min"]), r["acknowledged_by"] or "", r["ack_comment"] or ""] for r in rows]
+    cols = [Col("Aberta em", "datetime", 1.2), Col("Gravidade", width=0.7), Col("Tipo", width=1), Col("Ocorrência", width=2.6),
+            Col("Resolvida em", "datetime", 1.2), Col("Duração", width=0.7), Col("Reconhecida por", width=0.9),
+            Col("Comentário", width=1.6)]
+    return export(fmt, filename=f"ocorrencias-{days}d", title="Histórico de alertas e falhas", cols=cols, rows=data,
+                  filters=filters, author=who.username, summary=summary)
 
 
 @router.post("/run")

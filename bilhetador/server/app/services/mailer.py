@@ -24,6 +24,9 @@ class Alert:
     title: str
     detail: str = ""
     lines: list[str] = field(default_factory=list)
+    ref_kind: str | None = None   # printer | server | item | department | quota
+    ref_id: int | None = None
+    action: str | None = None     # o que fazer (orientação para quem recebe)
 
 
 def smtp_configured(settings: Settings) -> bool:
@@ -59,7 +62,7 @@ def subject_for(alerts: list[Alert]) -> str:
     warn = sum(a.severity == "atencao" for a in alerts)
     parts = ([f"{crit} crítico(s)"] if crit else []) + ([f"{warn} de atenção"] if warn else [])
     tag = "CRÍTICO" if crit else "ATENÇÃO" if warn else "OK"
-    return f"[{tag}] Bilhetador: {', '.join(parts) or 'verificação concluída'}"
+    return f"[{tag}] Alertas de impressão: {', '.join(parts) or 'verificação concluída'}"
 
 
 def render_text(alerts: list[Alert], link: str | None) -> str:
@@ -69,6 +72,8 @@ def render_text(alerts: list[Alert], link: str | None) -> str:
         if a.detail:
             out.append(f"  {a.detail}")
         out.extend(f"  - {line}" for line in a.lines)
+        if a.action:
+            out.append(f"  O que fazer: {a.action}")
         out.append("")
     if link:
         out.append(f"Abrir o painel: {link}")
@@ -76,6 +81,9 @@ def render_text(alerts: list[Alert], link: str | None) -> str:
 
 
 def render_html(alerts: list[Alert], link: str | None, intro: str | None = None) -> str:
+    from app.services.branding import load
+
+    brand = load()
     worst = max((a.severity for a in alerts), key=lambda s: RANK[s], default="info")
     w = SEVERITY[worst]
     crit = sum(a.severity == "critico" for a in alerts)
@@ -95,6 +103,7 @@ def render_html(alerts: list[Alert], link: str | None, intro: str | None = None)
    <div style="font:700 16px/1.35 Arial,sans-serif;color:#12312c;margin-top:8px">{escape(a.title)}</div>
    {f'<div style="font:14px/1.5 Arial,sans-serif;color:#2c3e3a;margin-top:4px">{escape(a.detail)}</div>' if a.detail else ""}
    {f'<ul style="font:13px/1.5 Arial,sans-serif;color:#2c3e3a;margin:8px 0 0;padding-left:18px">{lines}</ul>' if lines else ""}
+   {f'<div style="font:13px/1.5 Arial,sans-serif;color:#12312c;margin-top:8px"><b>O que fazer:</b> {escape(a.action)}</div>' if a.action else ""}
   </td></tr>
  </table>
 </td></tr>'''
@@ -111,8 +120,8 @@ def render_html(alerts: list[Alert], link: str | None, intro: str | None = None)
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7f6"><tr><td align="center" style="padding:24px 12px">
  <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden">
   <tr><td style="background:#0a5f55;padding:18px 24px;font:700 18px Arial,sans-serif;color:#ffffff">
-   <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b1d34b;margin-right:8px"></span>Bilhetador
-   <span style="font:400 12px Arial,sans-serif;color:#9fc9bb;margin-left:8px">Gestão de impressão</span></td></tr>
+   <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b1d34b;margin-right:8px"></span>{escape(brand.org_name)}
+   <span style="font:400 12px Arial,sans-serif;color:#9fc9bb;margin-left:8px">{escape(brand.unit_name)}</span></td></tr>
   <tr><td style="background:{w["color"]};padding:22px 24px">
    <div style="font:700 12px Arial,sans-serif;letter-spacing:.1em;color:#ffffff;opacity:.9">{w["icon"]} {w["label"]}</div>
    <div style="font:700 24px/1.25 Arial,sans-serif;color:#ffffff;margin-top:6px">{escape(headline)}</div></td></tr>
@@ -121,6 +130,7 @@ def render_html(alerts: list[Alert], link: str | None, intro: str | None = None)
   {cards}
   {button}
   <tr><td style="background:#f4f7f6;padding:14px 24px;font:12px/1.5 Arial,sans-serif;color:#6b7f7a">
-   Você recebe este e-mail por estar na lista de alertas do Bilhetador. Alertas que continuam ativos são repetidos uma vez por dia.</td></tr>
+   Você recebe este e-mail por estar na lista de alertas do Bilhetador. Alertas ativos são repetidos uma vez por dia,
+   exceto os já reconhecidos no painel (voltam a avisar se piorarem).</td></tr>
  </table>
 </td></tr></table></body></html>'''
