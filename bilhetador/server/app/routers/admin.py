@@ -209,7 +209,7 @@ AUDIT_LABELS = {
     "agendamento_excluido": "Relatório agendado excluído", "agendamento_enviado": "Relatório agendado enviado",
     "regra_criada": "Regra de impressão criada", "regra_alterada": "Regra de impressão alterada",
     "regra_excluida": "Regra de impressão excluída", "impressao_liberada": "Impressão retida liberada",
-    "impressao_cancelada": "Impressão retida cancelada",
+    "impressao_cancelada": "Impressão retida cancelada", "identidade_alterada": "Identidade dos relatórios alterada",
 }
 
 

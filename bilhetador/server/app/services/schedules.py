@@ -16,6 +16,12 @@ from app.services.periods import today_local, tz
 
 log = logging.getLogger("bilhetador.agendados")
 
+
+def load_brand():
+    from app.services.branding import load
+
+    return load()
+
 GROUPED = ("department", "user", "printer", "server", "client", "day", "month", "group")
 KIND_LABELS = {"department": "Consumo por setor", "user": "Consumo por usuário", "printer": "Consumo por impressora",
                "server": "Consumo por servidor", "client": "Consumo por estação", "day": "Consumo por dia",
@@ -99,11 +105,15 @@ def build_report(db: Session, rep: ScheduledReport, start: date, end: date) -> t
 
 def _html(rep: ScheduledReport, start: date, end: date, link: str | None) -> str:
     from html import escape
+
+    from app.services.branding import load
+
+    brand = load()
     btn = (f'<p><a href="{escape(link)}" style="background:#00995d;color:#fff;padding:10px 18px;border-radius:6px;'
            f'text-decoration:none">Abrir o painel</a></p>') if link else ""
     return (f'<div style="font-family:Segoe UI,Arial,sans-serif;color:#1f2d2a">'
             f'<div style="background:#00995d;color:#fff;padding:14px 18px;border-radius:8px 8px 0 0">'
-            f'<b>Bilhetador</b> · relatório agendado</div><div style="padding:16px 18px;border:1px solid #d9e5e1;'
+            f'<b>{escape(brand.org_name)}</b> · {escape(brand.unit_name)}</div><div style="padding:16px 18px;border:1px solid #d9e5e1;'
             f'border-top:0;border-radius:0 0 8px 8px"><h2 style="margin:0 0 8px;color:#0a5f55">{escape(rep.name)}</h2>'
             f'<p>{escape(KIND_LABELS.get(rep.kind, rep.kind))} · {FREQ_LABELS.get(rep.frequency, "")} · '
             f'período de {start:%d/%m/%Y} a {end:%d/%m/%Y}.</p><p>O arquivo está em anexo.</p>{btn}'
@@ -119,7 +129,7 @@ def send(db: Session, rep: ScheduledReport, settings: Settings | None = None, *,
         if not mailer.smtp_configured(settings):
             raise RuntimeError("SMTP não configurado")
         filename, content, mime = build_report(db, rep, start, end)
-        subject = f"[Bilhetador] {rep.name} ({start:%d/%m/%Y} a {end:%d/%m/%Y})"
+        subject = f"[{load_brand().org_name}] {rep.name} ({start:%d/%m/%Y} a {end:%d/%m/%Y})"
         text = f"{rep.name}\nPeríodo: {start:%d/%m/%Y} a {end:%d/%m/%Y}\nO arquivo está em anexo."
         link = f"{settings.public_url.rstrip('/')}/#relatorios" if getattr(settings, "public_url", None) else None
         for to in [r.strip() for r in rep.recipients.split(",") if r.strip()]:
