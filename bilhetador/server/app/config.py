@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     pages_include_copies: bool = False  # True se o driver já reporta páginas x cópias no evento 307
     store_document_names: bool = True  # LGPD: False grava apenas "[oculto]"
     quota_warning_pct: int = 80
+    # Impacto ambiental (estimativas configuráveis, por folha impressa)
+    eco_sheets_per_tree: int = 8333
+    eco_co2_g_per_sheet: float = 4.6
+    eco_wh_per_sheet: float = 13.0
     max_batch_size: int = 500
 
     # E-mail de alertas (SMTP). Sem SMTP_HOST os alertas aparecem só no painel.

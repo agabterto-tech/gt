@@ -252,3 +252,14 @@ def test_user_list_filters(admin):
     assert admin.get("/api/v1/users", params={"restricted": "true"}).json()["total"] == 0
     assert admin.get("/api/v1/users", params={"quota": "nearing"}).status_code == 200
     assert admin.get("/api/v1/users", params={"source": "xx"}).status_code == 422
+
+
+def test_system_status_like_papercut_dashboard(admin):
+    send(admin, [job(1, pages=10, copies=1), job(2, pages=4, copies=1, duplex=True, client="WS0002")])
+    st = admin.get("/api/v1/status").json()
+    assert st["status"]["pages_today"] == 14 and st["status"]["total_pages"] == 14
+    assert st["status"]["active_clients_today"] == 2 and st["status"]["printers"] >= 1
+    assert st["environment"]["sheets"] == 12  # 4 páginas em frente e verso = 2 folhas
+    assert len(st["last30"]) == 30 and st["last30"][-1]["pages"] == 14
+    assert sum(p["pages_today"] for p in st["printers"]) == 14
+    assert len(st["activity"]) == 2

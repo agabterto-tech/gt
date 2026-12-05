@@ -280,6 +280,7 @@ function route() {
   state.view = VIEWS[name] ? name : home;
   state.param = param;
   LK = null;
+  clearInterval(state.timer);
   const active = VIEWS[state.view].nav || state.view;
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === active));
   document.querySelector("#shell").classList.remove("nav-open");
@@ -431,7 +432,78 @@ const deptOptions = (depts, none = "Sem setor") => [["", none], ...depts.map((d)
 /* ---------- telas ---------- */
 async function viewDashboard() {
   const lk = await lookups();
-  return withFilters(jobDefs(lk), fs("jobs"), dashboardBody);
+  const live = h("div", { class: "live" });
+  const paint = async () => { try { live.replaceChildren(...liveBody(await api("/api/v1/status"))); } catch (err) { live.replaceChildren(h("div", { class: "card empty" }, err.message)); } };
+  await paint();
+  state.timer = setInterval(() => { if (state.view === "painel" && !document.hidden) paint(); }, 30000);
+  const rest = await withFilters(jobDefs(lk), fs("jobs"), dashboardBody);
+  return [live, h("h2", { class: "section-title" }, "Análise do período"), ...rest];
+}
+
+function uptime(sec) {
+  const d = Math.floor(sec / 86400), hh = Math.floor((sec % 86400) / 3600), mm = Math.floor((sec % 3600) / 60);
+  return d ? `${d}d ${hh}h` : hh ? `${hh}h ${mm}min` : `${mm}min`;
+}
+const fmtNum1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
+function lineChart(days) {
+  const W = 760, H = 240, P = { l: 44, r: 12, t: 14, b: 28 };
+  const max = Math.max(1, ...days.map((d) => d.pages));
+  const x = (i) => P.l + (i * (W - P.l - P.r)) / Math.max(1, days.length - 1);
+  const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
+  const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Páginas por dia nos últimos 30 dias" });
+  for (let i = 0; i <= 4; i++) {
+    const v = (max / 4) * i, yy = y(v);
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e3ebe8", "stroke-dasharray": i ? "3 4" : "" }),
+      s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
+  }
+  const pts = days.map((d, i) => `${x(i)},${y(d.pages)}`).join(" ");
+  svg.append(s("polygon", { points: `${x(0)},${H - P.b} ${pts} ${x(days.length - 1)},${H - P.b}`, fill: "rgba(0,153,93,.08)" }),
+    s("polyline", { points: pts, fill: "none", stroke: "#00995d", "stroke-width": 2.5, "stroke-linejoin": "round" }));
+  days.forEach((d, i) => {
+    svg.append(s("g", {}, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.pages)} páginas · ${money(d.cost)}`),
+      s("circle", { cx: x(i), cy: y(d.pages), r: 4.5, fill: "#00995d", stroke: "#fff", "stroke-width": 1.5 })));
+    if (i % 5 === 0 || i === days.length - 1) svg.append(s("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
+  });
+  return svg;
+}
+function liveBody(d) {
+  const st = d.status, env = d.environment;
+  const line = (icon, label, value, href) => h(href ? "a" : "div", { class: "sline", href }, h("i", { class: `ico i-${icon}` }), h("span", {}, label), h("strong", {}, value));
+  const printers = [...d.printers].sort((a, b) => b.pages_today - a.pages_today);
+  const pShown = printers.slice(0, 8);
+  return [
+    h("div", { class: "live-grid" },
+      h("div", { class: "live-side" },
+        card("Estado do sistema", null, h("div", { class: "slist" },
+          line("time", "Painel no ar há", uptime(st.uptime_seconds)),
+          line("users", "Usuários ativos", int(st.users), "#usuarios"),
+          line("printer", "Impressoras", int(st.printers), "#impressoras"),
+          line("server", "Servidores online", `${int(st.servers_online)} de ${int(st.servers)}`, "#servidores"),
+          line(st.errors ? "err" : "ok", "Alertas críticos", int(st.errors), "#alertas"),
+          line(st.warnings ? "warn" : "ok", "Alertas de atenção", int(st.warnings), "#alertas"),
+          line("pages", "Total de páginas", int(st.total_pages)),
+          line("pages", "Páginas hoje", int(st.pages_today), "#extrato"),
+          line("jobs", "Trabalhos hoje", int(st.jobs_today)),
+          line("client", "Estações ativas hoje", int(st.active_clients_today)))),
+        card("Impacto ambiental", null, h("div", { class: "slist" },
+          line("leaf", "Árvores", fmtNum1.format(env.trees)),
+          line("co2", "CO₂ emitido", `${fmtNum1.format(env.co2_kg)} kg`),
+          line("bulb", "Horas de lâmpada de 60 W", int(env.bulb_hours))),
+          h("p", { class: "muted small", title: `${int(env.factors.sheets_per_tree)} folhas por árvore · ${env.factors.co2_g_per_sheet} g CO₂ e ${env.factors.wh_per_sheet} Wh por folha` },
+            `Estimativa sobre ${int(env.sheets)} folhas${env.since ? ` desde ${new Date(env.since).toLocaleDateString("pt-BR")}` : ""}.`))),
+      h("div", { class: "live-main" },
+        card("Páginas por dia · últimos 30 dias", null, lineChart(d.last30)),
+        card("Impressoras hoje", h("a", { class: "btn sm", href: "#impressoras" }, "Ver todas"), pShown.length ? h("div", { class: "plist" }, pShown.map((p) =>
+          h("a", { class: "pline", href: "#extrato", onclick: () => Object.assign(fs("jobs"), { printer_id: String(p.id), page: 1 }) },
+            h("span", { class: "pname" }, h("strong", {}, p.name), h("small", { class: "muted" }, [p.server, p.location].filter(Boolean).join(" · "))),
+            h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas hoje`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")),
+        card("Atividade em tempo real", h("span", { class: "muted small" }, "atualiza a cada 30 s"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
+          h("button", { type: "button", class: "fitem", onclick: () => openJob(j) },
+            h("span", { class: "ftime" }, new Date(j.printed_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })),
+            h("span", { class: "fbody" }, h("strong", {}, j.display_name || j.username), ` imprimiu ${int(j.total_pages)} pág. em `, h("strong", {}, j.printer),
+              j.document ? h("small", { class: "muted" }, j.document) : null),
+            j.color ? pill("cor", "Cor") : pill("neutral", "PB")))) : h("p", { class: "empty" }, "Nenhuma impressão desde ontem.")))),
+  ];
 }
 async function dashboardBody(st) {
   const d = await api(`/api/v1/dashboard?${qs(jobParams(st))}`);
