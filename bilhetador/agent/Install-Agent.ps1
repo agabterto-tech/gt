@@ -18,6 +18,7 @@ param(
     [switch]$ImportHistory,          # envia também os eventos já existentes no log
     [string]$SnmpCommunity = 'public',   # comunidade SNMP de leitura das impressoras (toner)
     [switch]$NoSnmp,
+    [switch]$EnableControl,          # instala também o agente de controle (regras, cotas e liberação)
     [int]$IntervalMinutes = 1,
     [int]$LogSizeMB = 256,
     [string]$BaseDir = "$env:ProgramData\Bilhetador"
@@ -58,6 +59,7 @@ Set-Acl -Path $BaseDir -AclObject $acl
 
 Write-Host '3/5 Gravando configuração e chave (protegida por DPAPI da máquina)...'
 Copy-Item (Join-Path $PSScriptRoot 'Bilhetador-Agent.ps1') $BaseDir -Force
+Copy-Item (Join-Path $PSScriptRoot 'Bilhetador-Control.ps1') $BaseDir -Force
 @{ ApiUrl = $ApiUrl; BatchSize = 500; SnmpEnabled = (-not $NoSnmp); SnmpCommunity = $SnmpCommunity; InventoryMinutes = 60 } | ConvertTo-Json | Set-Content "$BaseDir\agent.json" -Encoding UTF8
 $protected = [Security.Cryptography.ProtectedData]::Protect(
     [Text.Encoding]::UTF8.GetBytes($ApiKey), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
@@ -85,6 +87,19 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhen
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Description 'Coleta de bilhetagem de impressão (Bilhetador)' -Force | Out-Null
+
+if ($EnableControl) {
+    Write-Host '+   Registrando o agente de controle (só age nas filas ligadas no painel)...'
+    $cAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$BaseDir\Bilhetador-Control.ps1`""
+    $cTriggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)))
+    # Sem limite de tempo (roda continuamente); reinicia sozinho se cair
+    $cSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName 'Bilhetador Control' -Action $cAction -Trigger $cTriggers -Settings $cSettings `
+        -Principal $principal -Description 'Controle de impressão do Bilhetador (regras, cotas e liberação)' -Force | Out-Null
+    Start-ScheduledTask -TaskName 'Bilhetador Control'
+}
 
 Write-Host "Instalação concluída. Logs em $BaseDir\logs\agent.log" -ForegroundColor Green
 Write-Host 'Teste manual: Start-ScheduledTask -TaskName "Bilhetador Agent"'

@@ -287,6 +287,7 @@ const VIEWS = {
   reembolsos: { title: "Pedidos de reembolso", eyebrow: "Controle", period: false, render: viewRefunds },
   grupos: { title: "Grupos de usuários", eyebrow: "Cadastros", period: false, render: viewGroups },
   agendados: { title: "Relatórios agendados", eyebrow: "Análise", period: false, render: viewSchedules },
+  controle: { title: "Controle de impressão", eyebrow: "Controle", period: false, render: viewControl },
 };
 const isPortal = () => state.me?.role === "usuario";
 window.addEventListener("hashchange", route);
@@ -708,7 +709,9 @@ function printersBody(printers, srv, defaults, patch, servers) {
     table([
       { t: "Impressora", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, p.driver || "aguardando inventário"), p.location ? h("div", { class: "muted small" }, p.location) : null) },
       { t: "Servidor / rede", v: (p) => h("div", {}, srv[p.server_id] || "—", h("div", { class: "muted small" }, [p.host_address || p.port_name, p.share_name && `\\\\${srv[p.server_id] || ""}\\${p.share_name}`].filter(Boolean).join(" · ") || "—")) },
-      { t: "Status", v: (p) => h("div", {}, p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—", h("div", { class: "muted small" }, DUPLEX[p.duplex_default] || p.duplex_default || "")) },
+      { t: "Status", v: (p) => h("div", {}, p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : "—",
+        p.control_mode && p.control_mode !== "off" ? h("a", { href: "#controle", class: "small" }, ` ${CTRL_MODE_LABEL[p.control_mode]}`) : null,
+        h("div", { class: "muted small" }, DUPLEX[p.duplex_default] || p.duplex_default || "")) },
       { t: "Colorida", v: (p) => { const c = h("input", { type: "checkbox", checked: p.is_color, disabled: !can("gerir_impressoras") });
         c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
       { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },
@@ -1258,7 +1261,7 @@ const REFUND_PILL = { pendente: "alerta", aprovado: "ok", recusado: "excedida" }
 const refundPill = (st) => pill(REFUND_PILL[st] || "neutral", REFUND_LABEL[st] || st);
 
 async function viewMe() {
-  const d = await api("/api/v1/me/summary");
+  const [d, held] = await Promise.all([api("/api/v1/me/summary"), heldCard().catch(() => null)]);
   const u = d.user, m = d.month;
   const quotaBox = d.quota
     ? h("div", {}, h("div", { class: "small num" }, `${int(m.pages)} de ${int(d.quota)} páginas (${fmtPct.format(d.quota_pct)}%)`),
@@ -1299,6 +1302,7 @@ async function viewMe() {
     h("div", { class: "card me-head" }, h("div", {}, h("p", { class: "eyebrow" }, "Olá"), h("h2", {}, u.display_name || u.username),
       h("p", { class: "muted small" }, [u.username, u.department, ...u.groups].filter(Boolean).join(" · "))),
       u.restricted ? pill("alerta", "Conta restrita") : null),
+    held,
     h("div", { class: "grid kpis" },
       kpi("Páginas no mês", int(m.pages), h("span", { class: "delta flat" }, `${int(m.jobs)} impressões`), true),
       kpi("Custo no mês", money(m.cost), h("span", { class: "delta flat" }, `${int(m.color_pages)} páginas coloridas`)),
@@ -1487,6 +1491,146 @@ async function viewSchedules() {
             async () => { await api(`/api/v1/schedules/${r.id}`, { method: "DELETE" }); toast("Agendamento excluído."); render(); }, true) }, "Excluir")) },
       ], rows, "Nenhum relatório agendado."));
   });
+}
+
+/* ---------- controle de impressão ---------- */
+const CTRL_MODES = [["off", "Desligado"], ["monitor", "Só monitorar (simulação)"], ["enforce", "Aplicar regras"], ["release", "Reter até liberar"]];
+const CTRL_MODE_LABEL = Object.fromEntries(CTRL_MODES);
+const CTRL_STATUS_PILL = { held: "alerta", released: "ok", allowed: "ok", denied: "excedida", cancelled: "neutral", expired: "neutral", gone: "neutral", simulated: "cor" };
+const RULE_SCOPES = [["all", "Todos"], ["department", "Um setor"], ["group", "Um grupo"], ["printer", "Uma impressora"], ["user", "Um usuário"]];
+const RULE_COLORS = [["any", "PB ou cor"], ["color", "Só coloridos"], ["mono", "Só PB"]];
+
+async function viewControl() {
+  const [meta, rules, printers, lk] = await Promise.all([api("/api/v1/control/meta"), api("/api/v1/rules"), api("/api/v1/printers"), lookups()]);
+  const CONDS = meta.conditions.map((c) => [c.key, c.label]), ACTS = meta.actions.map((a) => [a.key, a.label]);
+  const manage = can("gerir_regras");
+  const queues = printers.filter((p) => p.server_id && lk.servers.some((x) => x.id === p.server_id && x.name !== "MANUAL"));
+  const srv = Object.fromEntries(lk.servers.map((x) => [x.id, x.name]));
+
+  const ruleEditor = async (r) => {
+    const scopeOpts = { department: lk.departments.map((d) => [d.id, d.name]), group: lk.groups.map((g) => [g.id, g.name]),
+      printer: queues.map((p) => [p.id, `${p.name} (${srv[p.server_id]})`]) };
+    openModal(r ? `Editar regra` : "Nova regra de impressão", [
+      { name: "name", label: "Nome", value: r?.name, required: true, max: 128, placeholder: "Ex.: Estagiários sem cor" },
+      { name: "scope_kind", label: "Vale para", type: "select", value: r?.scope_kind || "all", options: RULE_SCOPES },
+      { name: "scope_ref", label: "Qual (setor, grupo, impressora ou login do usuário)", value: r?.scope_kind === "user" ? r.scope_name : r?.scope_id,
+        hint: "Setor, grupo ou impressora: escreva o nome ou o número. Usuário: o login.", max: 128,
+        placeholder: "Deixe vazio quando vale para todos" },
+      { name: "condition", label: "Quando", type: "select", value: r?.condition || "always", options: CONDS },
+      { name: "color", label: "Tipo de impressão", type: "select", value: r?.color || "any", options: RULE_COLORS },
+      { name: "min_pages", label: "A partir de quantas páginas (opcional)", type: "number", min: 1, step: 1, value: r?.min_pages },
+      { name: "document_contains", label: "Nome do documento contém (opcional)", value: r?.document_contains, max: 128 },
+      { name: "outside_hours", label: "Só fora do horário (opcional)", value: r?.outside_hours, placeholder: "07:00-19:00", pattern: "\\d{2}:\\d{2}-\\d{2}:\\d{2}" },
+      { name: "action", label: "Então", type: "select", value: r?.action || "deny", options: ACTS },
+      { name: "message", label: "Mensagem mostrada ao usuário", value: r?.message, max: 255 },
+      { name: "priority", label: "Prioridade", type: "number", min: 0, step: 1, value: r?.priority ?? 100, hint: "Menor número é avaliado primeiro. A primeira regra que casar decide." },
+      { name: "active", label: "Ativa", type: "checkbox", value: r ? r.active : true },
+    ], { onSubmit: async (v) => {
+      let scope_id = null;
+      if (v.scope_kind !== "all") {
+        const ref = String(v.scope_ref ?? "").trim();
+        if (!ref) throw new Error("Informe a quem a regra se aplica");
+        if (v.scope_kind === "user") {
+          const found = (await api(`/api/v1/users?${new URLSearchParams({ q: ref, page_size: 5 })}`)).items.find((u) => u.username === ref.toLowerCase());
+          if (!found) throw new Error(`Usuário ${ref} não encontrado`);
+          scope_id = found.id;
+        } else {
+          const hit = scopeOpts[v.scope_kind].find(([id, name]) => String(id) === ref || norm(name).startsWith(norm(ref)));
+          if (!hit) throw new Error(`Não encontrei "${ref}"`);
+          scope_id = hit[0];
+        }
+      }
+      const body = { name: v.name, scope_kind: v.scope_kind, scope_id, condition: v.condition, color: v.color, min_pages: v.min_pages,
+        document_contains: v.document_contains, outside_hours: v.outside_hours, action: v.action, message: v.message,
+        priority: v.priority ?? 100, active: v.active };
+      await api(r ? `/api/v1/rules/${r.id}` : "/api/v1/rules", { method: r ? "PUT" : "POST", body });
+      toast("Regra salva."); render();
+    } });
+  };
+
+  const modeSelect = (p) => {
+    const sel = h("select", { "aria-label": `Controle de ${p.name}`, disabled: !manage }, CTRL_MODES.map(([k, l]) => h("option", { value: k, selected: p.control_mode === k }, l)));
+    sel.addEventListener("change", () => {
+      const next = sel.value, prev = p.control_mode;
+      const apply = async () => { await api(`/api/v1/printers/${p.id}`, { method: "PATCH", body: { control_mode: next } }); p.control_mode = next; toast(`${p.name}: ${CTRL_MODE_LABEL[next]}.`); };
+      if (next === "enforce" || next === "release") {
+        confirmBox(`Ligar controle em ${p.name}`, next === "release"
+          ? "Todas as impressões desta fila vão ficar paradas até o usuário liberar no portal (ou um operador liberar). Teste primeiro com uma fila e avise os usuários."
+          : "As regras ativas vão bloquear ou reter impressões desta fila de verdade. Recomendado: deixar alguns dias em \"Só monitorar\" antes.", "Ligar", apply);
+        sel.value = prev;
+      } else apply().catch((e) => { toast(e.message, true); sel.value = prev; });
+    });
+    return sel;
+  };
+
+  const queueCard = card(`Filas e modo de controle (${int(queues.filter((p) => p.control_mode !== "off").length)} ligadas)`, null,
+    h("p", { class: "muted small" }, "Só as filas com controle ligado são tocadas pelo agente de controle. \"Só monitorar\" registra o que aconteceria sem parar nada: use para validar as regras."),
+    await withFilters([
+      { key: "q", label: "Buscar fila", placeholder: "Nome da impressora", wide: true },
+      { key: "mode", label: "Modo", type: "select", options: opt("Todos", CTRL_MODES) },
+      { key: "server_id", label: "Servidor", type: "select", options: opt("Todos", lk.servers.filter((x) => x.name !== "MANUAL").map((x) => [x.id, x.name])) },
+    ], fs("controle-filas"), (st) => table([
+      { t: "Fila", v: (p) => h("div", {}, h("strong", {}, p.name), h("div", { class: "muted small" }, [srv[p.server_id], p.location].filter(Boolean).join(" · "))) },
+      { t: "Modo", v: modeSelect },
+    ], queues.filter((p) => has(`${p.name} ${p.location}`, st.q) && (!st.mode || p.control_mode === st.mode) && (!st.server_id || p.server_id === Number(st.server_id)))
+      .sort((a, b) => (a.control_mode === "off") - (b.control_mode === "off") || a.name.localeCompare(b.name)),
+    "Nenhuma fila. Elas aparecem depois que o agente coleta impressões.")));
+
+  const rulesCard = card(`Regras (${int(rules.length)})`, manage ? h("button", { class: "btn primary sm", onclick: () => ruleEditor(null) }, "Nova regra") : null,
+    h("p", { class: "muted small" }, "Avaliadas em ordem de prioridade nas filas com controle. A primeira que casar decide; sem regra, a impressão sai (ou fica retida, nas filas \"Reter até liberar\")."),
+    table([
+      { t: "Regra", v: (r) => h("div", {}, h("strong", {}, r.name), !r.active ? pill("neutral", "Pausada") : null, h("div", { class: "muted small" }, `Prioridade ${r.priority}`)) },
+      { t: "Vale para", v: (r) => (r.scope_kind === "all" ? "Todos" : `${RULE_SCOPES.find(([k]) => k === r.scope_kind)[1]}: ${r.scope_name || "?"}`) },
+      { t: "Quando", cls: "doc", v: (r) => [r.condition_label, r.color !== "any" ? RULE_COLORS.find(([k]) => k === r.color)[1] : null,
+        r.min_pages ? `${int(r.min_pages)}+ páginas` : null, r.document_contains ? `documento com "${r.document_contains}"` : null,
+        r.outside_hours ? `fora de ${r.outside_hours}` : null].filter(Boolean).join(" · ") },
+      { t: "Então", v: (r) => pill(r.action === "deny" ? "excedida" : r.action === "hold" ? "alerta" : "ok", r.action_label) },
+      { t: "", cls: "actions", v: (r) => (manage ? h("div", { class: "toolbar" },
+        h("button", { class: "btn sm", onclick: () => ruleEditor(r) }, "Editar"),
+        h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir regra", `Excluir "${r.name}"?`, "Excluir",
+          async () => { await api(`/api/v1/rules/${r.id}`, { method: "DELETE" }); toast("Regra excluída."); render(); }, true) }, "Excluir")) : null) },
+    ], rules, "Nenhuma regra. Exemplos: bloquear cor para um grupo, bloquear quem estourou a cota, reter trabalhos acima de 50 páginas."));
+
+  const st = fs("controle");
+  st.status ??= "";
+  const jobs = await withFilters([
+    { key: "status", label: "Situação", type: "select", options: opt("Todas", meta.statuses.map((x) => [x.key, x.label])) },
+    { key: "q", label: "Buscar", placeholder: "Usuário, documento ou fila", wide: true },
+    { key: "days", label: "Período", type: "select", sort: true, def: "7", options: [["1", "Hoje e ontem"], ["7", "7 dias"], ["30", "30 dias"], ["90", "90 dias"]] },
+  ], st, async () => {
+    const rows = await api(`/api/v1/control/jobs?${new URLSearchParams(clean({ status: st.status, q: st.q, days: st.days || 7 }))}`);
+    const op = (j, o) => api(`/api/v1/control/jobs/${j.id}/${o}`, { method: "POST" }).then(() => { toast(o === "release" ? "Liberada: imprime em segundos." : "Cancelada."); render(); }, (e) => toast(e.message, true));
+    return card(`Trabalhos nas filas controladas (${int(rows.length)})`, null, table([
+      { t: "Usuário", v: (j) => h("div", {}, j.user_id ? h("a", { class: "ulink", href: `#usuario/${j.user_id}` }, j.username) : j.username,
+        h("div", { class: "muted small" }, fmtDateTime.format(new Date(j.seen_at)))) },
+      { t: "Documento", cls: "doc", v: (j) => h("div", {}, j.document || "—", h("div", { class: "muted small" }, `${j.printer}${j.client_host ? " · " + j.client_host : ""}`)) },
+      { t: "Páginas", r: true, v: (j) => h("div", {}, h("strong", {}, int(j.pages)), h("div", { class: "muted small" }, `${j.color ? "Cor" : "PB"} · ${money(j.cost)}`)) },
+      { t: "Situação", v: (j) => h("div", {}, pill(CTRL_STATUS_PILL[j.status] || "neutral", j.status_label), j.reason ? h("div", { class: "muted small" }, j.reason) : null) },
+      { t: "", cls: "actions", v: (j) => (j.status === "held" && can("liberar_impressoes") ? h("div", { class: "toolbar" },
+        h("button", { class: "btn primary sm", onclick: () => op(j, "release") }, "Liberar"),
+        h("button", { class: "btn danger sm", onclick: () => op(j, "cancel") }, "Cancelar")) : null) },
+    ], rows, "Nada nas filas controladas nesse período."));
+  });
+  return [rulesCard, ...jobs, queueCard];
+}
+
+async function heldCard() {
+  const rows = await api("/api/v1/me/held");
+  if (!rows.length) return null;
+  const op = (j, o) => api(`/api/v1/me/held/${j.id}/${o}`, { method: "POST" })
+    .then(() => { toast(o === "release" ? "Liberada. Retire na impressora." : "Impressão cancelada."); render(); }, (e) => toast(e.message, true));
+  const waiting = rows.filter((j) => j.status === "held");
+  return card(waiting.length ? `Aguardando sua liberação (${waiting.length})` : "Impressões retidas ou bloqueadas", null,
+    waiting.length ? h("p", { class: "muted small" }, "Libere quando estiver perto da impressora. Impressões não liberadas são descartadas automaticamente.") : null,
+    table([
+      { t: "Enviada em", v: (j) => fmtDateTime.format(new Date(j.seen_at)) },
+      { t: "Documento", cls: "doc", v: (j) => h("div", {}, j.document || "—", h("div", { class: "muted small" }, j.printer)) },
+      { t: "Páginas", r: true, v: (j) => h("div", {}, h("strong", {}, int(j.pages)), h("div", { class: "muted small" }, money(j.cost))) },
+      { t: "Situação", v: (j) => h("div", {}, pill(CTRL_STATUS_PILL[j.status] || "neutral", j.status_label), j.reason && j.status !== "held" ? h("div", { class: "muted small" }, j.reason) : null) },
+      { t: "", cls: "actions", v: (j) => (j.status === "held" ? h("div", { class: "toolbar" },
+        h("button", { class: "btn primary sm", onclick: () => op(j, "release") }, "Imprimir agora"),
+        h("button", { class: "btn sm", onclick: () => op(j, "cancel") }, "Cancelar")) : null) },
+    ], rows));
 }
 
 $("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));

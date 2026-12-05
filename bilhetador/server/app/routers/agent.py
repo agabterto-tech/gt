@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models import PrintServer
-from app.schemas import AgentBatch, AgentHeartbeat, AgentInventory, IngestResult
+from app.schemas import AgentBatch, AgentControlSync, AgentHeartbeat, AgentInventory, IngestResult
 from app.security import get_agent_server
+from app.services import control
 from app.services.ingest import ingest_jobs, sync_inventory
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agente"])
@@ -50,3 +51,15 @@ def post_printers(
     if body.agent_version:
         server.agent_version = body.agent_version
     return {"printers": sync_inventory(db, server, body.printers)}
+
+
+@router.get("/control")
+def control_config(server: PrintServer = Depends(get_agent_server), db: Session = Depends(get_db)) -> dict:
+    """Filas deste servidor com controle ligado (o agente de controle só mexe nelas)."""
+    return control.agent_config(db, server, get_settings())
+
+
+@router.post("/control/sync")
+def control_sync(body: AgentControlSync, server: PrintServer = Depends(get_agent_server),
+                 db: Session = Depends(get_db)) -> dict:
+    return control.sync(db, server, body, get_settings())
