@@ -237,6 +237,46 @@ class AlertState(Base):
     severity: Mapped[str] = mapped_column(String(16))
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_sent: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notify_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Reconhecido: alguém já está tratando; suspende lembretes (agravamento ainda avisa)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(128))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ack_comment: Mapped[str | None] = mapped_column(String(255))
+    incident_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class AlertIncident(Base):
+    """Histórico de ocorrências: quando abriu, agravou, foi reconhecida e resolvida."""
+
+    __tablename__ = "alert_incidents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(190), index=True)
+    topic: Mapped[str] = mapped_column(String(16), index=True)
+    severity: Mapped[str] = mapped_column(String(16))          # pior severidade atingida
+    title: Mapped[str] = mapped_column(String(255))
+    detail: Mapped[str | None] = mapped_column(String(512))
+    ref_kind: Mapped[str | None] = mapped_column(String(16))    # printer | server | item | department
+    ref_id: Mapped[int | None] = mapped_column(Integer)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_by: Mapped[str | None] = mapped_column(String(128))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ack_comment: Mapped[str | None] = mapped_column(String(255))
+    notify_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class SupplyReading(Base):
+    """Histórico das leituras de nível (para tendência e previsão de troca)."""
+
+    __tablename__ = "supply_readings"
+    __table_args__ = (Index("ix_supply_readings_printer_at", "printer_id", "at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    printer_id: Mapped[int] = mapped_column(ForeignKey("printers.id"))
+    name: Mapped[str] = mapped_column(String(255))
+    level_pct: Mapped[int] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class PanelAccount(Base):

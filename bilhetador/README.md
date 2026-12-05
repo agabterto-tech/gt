@@ -170,3 +170,12 @@ Limitações: o Windows não informa a cor de cada trabalho na fila, então a re
 Todos os PDFs e planilhas (relatórios, extrato, cotas, auditoria, acessos e os enviados por e-mail) saem com o cabeçalho institucional: logo, **Unimed São Carlos**, **TI - Infraestrutura, Redes e Operações**, data e autor da emissão, e no rodapé a classificação do documento, o hash de integridade e a paginação. O PDF termina com campos de assinatura (responsável e conferência).
 
 Para ajustar: *Segurança > Identidade dos relatórios* (permissão *Gerir acessos*). O logo é enviado ali mesmo (PNG ou JPEG até 1 MB, regravado e reduzido para 600 px) e fica guardado no banco, sem arquivo no servidor.
+
+## Alertas, falhas e insumos em detalhe
+
+- **Tela de Alertas**: indicadores (críticos, atenção, reconhecidos, resolvidos em 7 dias) e cada alerta mostra assunto, há quanto tempo está ativo, quem reconheceu e **O que fazer**. Clique para abrir o detalhe: orientação, quando começou, quantos e-mails saíram, e atalhos para a impressora, o item de estoque ou o servidor.
+- **Reconhecer**: quem tem *Gerir alertas* marca "estou tratando" com comentário (ex.: número do chamado). Alerta reconhecido para de repetir o e-mail a cada 24 h; se agravar (atenção para crítico), o reconhecimento cai e o aviso volta. Fica na auditoria.
+- **Histórico de ocorrências**: cada alerta vira uma ocorrência com abertura, encerramento, duração e quem tratou, com filtros e exportação em PDF/Excel/CSV (inclui tempo médio até resolver).
+- **Ficha da impressora** (clique no card em *Insumos* ou na linha em *Impressoras*): níveis com gráfico de tendência, consumo por dia e **previsão de quando cada insumo acaba**, falhas em aberto, histórico de ocorrências, uso em 30 dias, estoque compatível e trocas registradas.
+- **Ficha do item de estoque** (clique na linha): saldo, cobertura em dias, sugestão de compra, valor em estoque, entradas e saídas por mês e impressoras que mais consumiram.
+- A previsão usa as leituras SNMP desde a última troca (guardadas por 400 dias). Precisa de alguns dias de leitura para ficar confiável.

@@ -1,11 +1,11 @@
 """Ingestão idempotente dos trabalhos enviados pelos agentes."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import PrintJob, Printer, PrinterSupply, PrintServer, User
+from app.models import PrintJob, Printer, PrinterSupply, PrintServer, SupplyReading, User
 from app.schemas import AgentJob, AgentPrinter
 from app.services.pricing import job_cost
 
@@ -123,6 +123,8 @@ def sync_inventory(db: Session, server: PrintServer, printers: list[AgentPrinter
 def _replace_supplies(db: Session, printer: Printer, supplies, now: datetime) -> None:
     db.flush()  # garante printer.id para impressoras novas
     current = {x.name: x for x in db.scalars(select(PrinterSupply).where(PrinterSupply.printer_id == printer.id))}
+    last_reading = dict(db.execute(select(SupplyReading.name, func.max(SupplyReading.at))
+                                   .where(SupplyReading.printer_id == printer.id).group_by(SupplyReading.name)).all())
     reported = set()
     for sup in supplies:
         name = sup.name.strip()[:255]
@@ -131,7 +133,13 @@ def _replace_supplies(db: Session, printer: Printer, supplies, now: datetime) ->
         if row is None:
             row = PrinterSupply(printer_id=printer.id, name=name)
             db.add(row)
+        changed = row.level_pct != sup.level_pct
         row.kind, row.color, row.level_pct, row.updated_at = sup.kind, sup.color, sup.level_pct, now
+        if sup.level_pct is not None:
+            last = last_reading.get(name)
+            # guarda quando o nível muda ou a cada 6 h (série para tendência sem inflar o banco)
+            if changed or last is None or now - (last if last.tzinfo else last.replace(tzinfo=UTC)) >= timedelta(hours=6):
+                db.add(SupplyReading(printer_id=printer.id, name=name, level_pct=sup.level_pct, at=now))
     for name, row in current.items():
         if name not in reported:
             db.delete(row)

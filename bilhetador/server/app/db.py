@@ -54,6 +54,10 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "color_capable": "BOOLEAN", "duplex_default": "VARCHAR(32)", "status": "VARCHAR(64)",
         "inventory_at": "TIMESTAMP WITH TIME ZONE", "control_mode": "VARCHAR(10) DEFAULT 'off' NOT NULL",
     },
+    "alert_state": {
+        "notify_count": "INTEGER DEFAULT 0 NOT NULL", "acknowledged_by": "VARCHAR(128)",
+        "acknowledged_at": "TIMESTAMP WITH TIME ZONE", "ack_comment": "VARCHAR(255)", "incident_id": "INTEGER",
+    },
 }
 
 

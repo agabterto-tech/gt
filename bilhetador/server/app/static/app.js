@@ -718,7 +718,8 @@ function printersBody(printers, srv, defaults, patch, servers) {
         c.addEventListener("change", () => patch(p.id, { is_color: c.checked }).then(() => toast("Alteração salva."), (e) => toast(e.message, true))); return c; } },
       { t: "R$/pág PB", v: (p) => numInput(p.cost_mono, (v) => patch(p.id, { cost_mono: v }), { step: "0.01", placeholder: defaults.cost_mono }) },
       { t: "R$/pág cor", v: (p) => numInput(p.cost_color, (v) => patch(p.id, { cost_color: v }), { step: "0.01", placeholder: defaults.cost_color }) },
-    ], printers, "Nenhuma impressora com esses filtros. Elas aparecem automaticamente após a primeira impressão coletada."),
+    ], printers, "Nenhuma impressora com esses filtros. Elas aparecem automaticamente após a primeira impressão coletada.",
+    { onRow: (p) => printerHealth(p.id).catch((e) => toast(e.message, true)) }),
     h("p", { class: "muted small" }, "Novas tarifas valem para impressões futuras; o histórico mantém o custo da época."));
 }
 
@@ -961,7 +962,9 @@ async function viewSupplies() {
   for (const l of levels) { if (!byPrinter.has(l.printer_id)) byPrinter.set(l.printer_id, { ...l, list: [] }); byPrinter.get(l.printer_id).list.push(l); }
   const printerCards = [...byPrinter.values()].map((p) => {
     const worst = p.list.some((x) => x.severity === "critico") ? "critico" : p.list.some((x) => x.severity === "atencao") ? "atencao" : "ok";
-    return h("div", { class: `pcard ${worst}` }, h("div", { class: "pcard-head" }, h("div", {}, h("strong", {}, p.printer), h("span", { class: "muted small" }, [p.location, p.server].filter(Boolean).join(" · "))),
+    return h("div", { class: `pcard ${worst} clickable`, tabindex: "0", role: "button", title: "Abrir ficha da impressora",
+      onclick: () => printerHealth(p.printer_id).catch((e) => toast(e.message, true)),
+      onkeydown: (e) => { if (e.key === "Enter") printerHealth(p.printer_id).catch((er) => toast(er.message, true)); } }, h("div", { class: "pcard-head" }, h("div", {}, h("strong", {}, p.printer), h("span", { class: "muted small" }, [p.location, p.server].filter(Boolean).join(" · "))),
       pill(`sev-${worst}`, SEV[worst])), ...p.list.map(supplyMeter));
   });
   const itemEditor = (it) => openModal(it ? `Editar ${it.name}` : "Novo item de estoque", [
@@ -993,7 +996,7 @@ async function viewSupplies() {
       kpi("Toner em atenção", int(warn), h("span", { class: "delta flat" }, "nível baixo")),
       kpi("Itens com estoque baixo", int(low), h("span", { class: "delta flat" }, "no almoxarifado")),
       kpi("Impressoras monitoradas", int(byPrinter.size), h("span", { class: "delta flat" }, "com leitura SNMP"))),
-    card("Níveis nas impressoras", exportMenu((f) => `/api/v1/supplies/export?kind=levels&fmt=${f}`), printerCards.length ? h("div", { class: "pgrid" }, ...printerCards)
+    card("Níveis nas impressoras", h("span", { class: "muted small" }, "Clique numa impressora para ver tendência, previsão de troca e falhas"), exportMenu((f) => `/api/v1/supplies/export?kind=levels&fmt=${f}`), printerCards.length ? h("div", { class: "pgrid" }, ...printerCards)
       : h("p", { class: "empty" }, "Nenhuma leitura ainda. O agente 1.2 consulta o toner por SNMP a cada hora; verifique se a impressora responde SNMP e a comunidade configurada.")),
     card("Estoque", h("div", { class: "toolbar" }, can("gerir_insumos") ? h("button", { class: "btn primary sm", onclick: () => itemEditor(null) }, "Novo item") : null,
       exportMenu((f) => `/api/v1/supplies/export?kind=items&fmt=${f}`)), table([
@@ -1008,7 +1011,7 @@ async function viewSupplies() {
         h("button", { class: "btn sm", onclick: () => itemEditor(i) }, "Editar"),
         h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir item", `Excluir "${i.name}"?`, "Excluir", async () => {
           await api(`/api/v1/supplies/items/${i.id}`, { method: "DELETE" }); toast("Item excluído."); reload(); }, true) }, "Excluir")) : null) },
-    ], items, "Nenhum item cadastrado. Cadastre toners e peças para acompanhar o estoque.")),
+    ], items, "Nenhum item cadastrado. Cadastre toners e peças para acompanhar o estoque.", { onRow: (i) => itemDetail(i.id).catch((e) => toast(e.message, true)) })),
     card("Últimas movimentações", exportMenu((f) => `/api/v1/supplies/export?kind=movements&fmt=${f}`), table([
       { t: "Quando", v: (m) => fmtDateTime.format(new Date(m.at)) },
       { t: "Item", v: (m) => m.item },
@@ -1044,19 +1047,60 @@ async function viewAlerts() {
     { key: "q", label: "Buscar", placeholder: "Texto do alerta ou e-mail", wide: true },
     { key: "severity", label: "Gravidade", type: "select", options: opt("Todas", [["critico", "Crítico"], ["atencao", "Atenção"]]) },
     { key: "topic", label: "Assunto", type: "select", options: opt("Todos", TOPICS) },
+    { key: "ack", label: "Tratamento", type: "select", options: [["", "Todos"], ["0", "Sem dono (não reconhecidos)"], ["1", "Reconhecidos"]] },
     { key: "rstate", label: "Destinatários", type: "select", options: [["", "Ativos e pausados"], ["1", "Somente ativos"], ["0", "Somente pausados"]] },
   ];
+  const hst = fs("alertas-hist");
+  hst.days ||= "30";
+  const historyCard = card("Histórico de ocorrências", null, ...(await withFilters([
+    { key: "days", label: "Período", type: "select", sort: true, def: "30", options: [["7", "7 dias"], ["30", "30 dias"], ["90", "90 dias"], ["365", "12 meses"]] },
+    { key: "state", label: "Situação", type: "select", options: [["", "Abertas e resolvidas"], ["open", "Em aberto"], ["resolved", "Resolvidas"]] },
+    { key: "topic", label: "Tipo", type: "select", options: opt("Todos", TOPICS) },
+    { key: "severity", label: "Gravidade", type: "select", options: opt("Todas", [["critico", "Crítico"], ["atencao", "Atenção"]]) },
+    { key: "q", label: "Buscar", placeholder: "Impressora, item, servidor…" },
+  ], hst, async () => {
+    const params = (extra = {}) => new URLSearchParams(clean({ days: hst.days, state: hst.state, topic: hst.topic, severity: hst.severity, q: hst.q, ...extra }));
+    const rows = await api(`/api/v1/alerts/history?${params()}`);
+    const resolved = rows.filter((r) => r.resolved_at);
+    const mttr = resolved.length ? Math.round(resolved.reduce((t, r) => t + r.duration_min, 0) / resolved.length) : null;
+    return [h("div", { class: "toolbar hist-head" },
+      h("span", { class: "muted small" }, `${int(rows.length)} ocorrência(s) · ${int(rows.length - resolved.length)} em aberto · tempo médio até resolver: ${mttr == null ? "—" : dur(mttr)}`),
+      exportMenu((f) => `/api/v1/alerts/history/export?${params({ fmt: f })}`, "Exportar histórico")),
+    table([
+      { t: "Abertura", v: (r) => fmtDateTime.format(new Date(r.opened_at)) },
+      { t: "Ocorrência", cls: "doc", v: (r) => h("div", {}, h("strong", {}, r.title), h("div", { class: "muted small" }, r.topic_label)) },
+      { t: "Gravidade", v: (r) => pill(`sev-${r.severity}`, SEV[r.severity]) },
+      { t: "Duração", v: (r) => (r.resolved_at ? h("div", {}, dur(r.duration_min), h("div", { class: "muted small" }, `resolvida ${fmtDateTime.format(new Date(r.resolved_at))}`)) : h("strong", { class: "neg" }, `aberta há ${dur(r.duration_min)}`)) },
+      { t: "Tratamento", v: (r) => (r.acknowledged_by ? h("div", {}, r.acknowledged_by, r.ack_comment ? h("div", { class: "muted small" }, r.ack_comment) : null) : h("span", { class: "muted" }, "—")) },
+    ], rows, "Nenhuma ocorrência no período. O histórico começa a ser gravado pela verificação automática de alertas.",
+    { onRow: (r) => (r.ref_kind === "printer" ? printerHealth(r.ref_id) : r.ref_kind === "item" ? itemDetail(r.ref_id) : Promise.resolve()).catch((e) => toast(e.message, true)) })];
+  })));
   const build = (st) => {
-  const alerts = a.alerts.filter((x) => has(`${x.title} ${x.detail}`, st.q) && (!st.severity || x.severity === st.severity) && (!st.topic || x.topic === st.topic));
+  const alerts = a.alerts.filter((x) => has(`${x.title} ${x.detail}`, st.q) && (!st.severity || x.severity === st.severity) && (!st.topic || x.topic === st.topic)
+    && (!st.ack || !!x.acknowledged_at === (st.ack === "1")));
   const recips = recipients.filter((r) => has(`${r.email} ${r.name}`, st.q) && (!st.topic || r.topics.includes(st.topic)) && (!st.rstate || r.active === (st.rstate === "1")));
   const banner = a.critical ? h("div", { class: "banner critico" }, h("strong", {}, `${a.critical} alerta(s) crítico(s)`), a.warning ? ` e ${a.warning} de atenção.` : ".")
     : a.warning ? h("div", { class: "banner atencao" }, h("strong", {}, `${a.warning} alerta(s) de atenção.`))
     : h("div", { class: "banner ok" }, h("strong", {}, "Tudo certo."), " Nenhum alerta ativo no momento.");
+  const openA = (x) => alertDetail(x, reload);
   return [
+    h("div", { class: "grid kpis" },
+      kpi("Críticos", int(a.critical), h("span", { class: "delta flat" }, "precisam de ação imediata")),
+      kpi("Atenção", int(a.warning), h("span", { class: "delta flat" }, "programar tratamento")),
+      kpi("Reconhecidos", int(a.acknowledged || 0), h("span", { class: "delta flat" }, "alguém já está tratando")),
+      kpi("Resolvidos em 7 dias", int(a.resolved_7d || 0), h("span", { class: "delta flat" }, "ocorrências encerradas"))),
     banner,
-    h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity}` },
+    h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity} clickable${x.acknowledged_at ? " acked" : ""}`, tabindex: "0", role: "button",
+      title: "Ver detalhes", onclick: () => openA(x), onkeydown: (e) => { if (e.key === "Enter") openA(x); } },
       h("div", { class: "alert-tag" }, SEV[x.severity]),
-      h("div", {}, h("strong", {}, x.title), h("p", {}, x.detail), x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 8).map((l) => h("li", {}, l))) : null)))),
+      h("div", { class: "alert-body" },
+        h("div", { class: "alert-meta" }, h("span", {}, x.topic_label || x.topic), x.first_seen ? h("span", {}, `desde ${ago(x.first_seen)}`) : null,
+          x.acknowledged_at ? h("span", { class: "acked-by" }, `✓ ${x.acknowledged_by}${x.ack_comment ? ": " + x.ack_comment : ""}`) : null),
+        h("strong", {}, x.title), x.detail ? h("p", {}, x.detail) : null,
+        x.action ? h("p", { class: "alert-action" }, h("b", {}, "O que fazer: "), x.action) : null,
+        x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 5).map((l) => h("li", {}, l)), x.lines.length > 5 ? h("li", { class: "muted" }, `e mais ${x.lines.length - 5}…`) : null) : null),
+      h("span", { class: "alert-go", "aria-hidden": "true" }, "›")))),
+    historyCard,
     card("E-mail de alertas", can("gerir_alertas") ? h("div", { class: "toolbar" },
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
@@ -1678,6 +1722,190 @@ async function viewBranding() {
 }
 async function applyBrand() {
   try { const b = await api("/api/v1/branding"); $(".brand span").textContent = b.org_name; } catch { /* portal ou offline */ }
+}
+
+/* ---------- fichas detalhadas: impressora, item de estoque e alerta ---------- */
+function ago(dt) {
+  if (!dt) return "—";
+  const m = Math.max(0, Math.round((Date.now() - new Date(dt).getTime()) / 60000));
+  return m < 1 ? "agora" : m < 60 ? `há ${m} min` : m < 1440 ? `há ${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ""}` : `há ${Math.floor(m / 1440)} dia(s)`;
+}
+const dur = (m) => (m >= 1440 ? `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}min` : `${m} min`);
+const fmtDate = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR") : "—");
+
+function sheet(eyebrow, title, aside, ...body) {
+  const dlg = h("dialog", { class: "modal wide sheet" });
+  dlg.append(h("div", { class: "modal-body" },
+    h("div", { class: "job-head" }, h("div", {}, h("p", { class: "eyebrow" }, eyebrow), h("h2", {}, title)), aside || null),
+    ...body,
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  return dlg;
+}
+const section = (title, ...nodes) => h("section", { class: "sheet-sec" }, h("h3", {}, title), ...nodes);
+const kvRow = (label, value) => h("div", { class: "kv" }, h("span", {}, label), h("strong", {}, value ?? "—"));
+const stat = (label, value, sub, cls = "") => h("div", { class: `stat ${cls}` }, h("span", {}, label), h("strong", {}, value), sub ? h("small", {}, sub) : null);
+
+function sparkline(points, sev) {
+  const W = 240, H = 46;
+  if (!points || points.length < 2) return h("span", { class: "muted small" }, "Sem histórico suficiente para tendência");
+  const t0 = new Date(points[0].at).getTime(), t1 = new Date(points.at(-1).at).getTime() || t0 + 1;
+  const x = (p) => 2 + ((new Date(p.at).getTime() - t0) / Math.max(1, t1 - t0)) * (W - 4);
+  const y = (p) => H - 3 - (p.pct / 100) * (H - 6);
+  const color = sev === "critico" ? "#d6103f" : sev === "atencao" ? "#e8710a" : "#00995d";
+  const d = points.map((p, i) => `${i ? "L" : "M"}${x(p).toFixed(1)},${y(p).toFixed(1)}`).join(" ");
+  return s("svg", { class: "spark", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Nível nos últimos dias" },
+    s("line", { x1: 0, x2: W, y1: y({ pct: 10 }), y2: y({ pct: 10 }), stroke: "#f3c2cd", "stroke-dasharray": "3 3" }),
+    s("path", { d: `${d} L${x(points.at(-1)).toFixed(1)},${H} L${x(points[0]).toFixed(1)},${H} Z`, fill: color, opacity: ".10" }),
+    s("path", { d, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round" }));
+}
+
+function forecastText(sp) {
+  if (sp.level_pct == null) return "Sem leitura de nível";
+  if (sp.days_left == null) return sp.pct_per_day === 0 ? "Sem consumo perceptível no período" : "Coletando leituras para prever a troca";
+  const d = sp.days_left;
+  return `Consome ${fmtNum1.format(sp.pct_per_day)}% por dia · ${d < 1 ? "acaba hoje" : `acaba em ~${Math.round(d)} dia(s) (${fmtDate(sp.empty_on)})`}`;
+}
+
+async function stockMove(item, sign, printers, presetPrinter, done) {
+  openModal(`${sign > 0 ? "Entrada" : "Saída"} · ${item.name}`, [
+    { name: "quantity", label: `Quantidade (${item.unit})`, type: "number", min: 1, step: 1, required: true, value: sign < 0 && presetPrinter ? 1 : null, hint: `Saldo atual: ${int(item.quantity)} ${item.unit}` },
+    ...(sign < 0 ? [{ name: "printer_id", label: "Impressora que recebeu", type: "select", value: presetPrinter, options: [["", "—"], ...printers.map((p) => [p.id, p.name])] }] : []),
+    { name: "comment", label: "Observação", max: 255, placeholder: sign > 0 ? "Nota fiscal / fornecedor" : "Chamado / motivo da troca" },
+  ], { submit: sign > 0 ? "Registrar entrada" : "Registrar saída", onSubmit: async (v) => {
+    await api(`/api/v1/supplies/items/${item.id}/movements`, { method: "POST", body: { quantity: sign * v.quantity, printer_id: v.printer_id ? Number(v.printer_id) : null, comment: v.comment } });
+    toast("Movimentação registrada."); done?.();
+  } });
+}
+
+async function printerHealth(id) {
+  const d = await api(`/api/v1/supplies/printers/${id}`);
+  const p = d.printer;
+  const worst = d.supplies.some((x) => x.severity === "critico") ? "critico" : d.supplies.some((x) => x.severity === "atencao") ? "atencao" : "ok";
+  const open = d.incidents.filter((i) => !i.resolved_at);
+  let dlg;
+  const refresh = () => { dlg?.close(); printerHealth(id).catch((e) => toast(e.message, true)); };
+  const swap = can("gerir_insumos") ? async () => {
+    const items = d.compatible_stock.length ? d.compatible_stock : (await api("/api/v1/supplies/items")).filter((i) => i.active);
+    if (!items.length) { toast("Cadastre o insumo no estoque primeiro (Insumos > Novo item).", true); return; }
+    openModal(`Registrar troca em ${p.name}`, [
+      { name: "item", label: "Insumo usado", type: "select", options: items.map((i) => [i.id, `${i.name} (saldo ${i.quantity} ${i.unit})`]) },
+      { name: "quantity", label: "Quantidade", type: "number", min: 1, step: 1, value: 1, required: true },
+      { name: "comment", label: "Observação", max: 255, placeholder: "Chamado / técnico" },
+    ], { submit: "Registrar troca", intro: d.compatible_stock.length ? "Mostrando os itens compatíveis com o modelo desta impressora." : "Nenhum item marcado como compatível com este modelo; mostrando todo o estoque.",
+      onSubmit: async (v) => {
+        await api(`/api/v1/supplies/items/${v.item}/movements`, { method: "POST", body: { quantity: -v.quantity, printer_id: p.id, comment: v.comment || "Troca de insumo" } });
+        toast("Troca registrada e estoque baixado."); refresh();
+      } });
+  } : null;
+  dlg = sheet(`${p.server || "Sem servidor"}${p.location ? " · " + p.location : ""}`, p.name,
+    h("div", { class: "sheet-badges" }, pill(`sev-${worst}`, worst === "ok" ? "Insumos OK" : SEV[worst]),
+      p.status ? pill(p.status === "Normal" ? "online" : "alerta", PSTATUS[p.status] || p.status) : null),
+    h("div", { class: "stats" },
+      stat("Páginas (30 dias)", int(d.usage.pages_30d), `${int(d.usage.color_30d)} coloridas · ${money(d.usage.cost_30d)}`),
+      stat("Falhas em aberto", int(open.length), open.length ? open[0].title : "Nenhuma", open.length ? "bad" : ""),
+      stat("Ocorrências (histórico)", int(d.incidents.length), d.incidents[0] ? `última ${ago(d.incidents[0].opened_at)}` : "sem registro"),
+      stat("Última leitura", p.inventory_at ? ago(p.inventory_at) : "nunca", p.inventory_at ? fmtDateTime.format(new Date(p.inventory_at)) : "aguardando agente")),
+    section("Insumos e previsão de troca",
+      d.supplies.length ? h("div", { class: "supply-rows" }, ...d.supplies.map((sp) => h("div", { class: `supply-row ${sp.severity}` },
+        h("div", { class: "supply-main" }, supplyMeter(sp),
+          h("p", { class: "muted small" }, forecastText(sp), sp.last_refill ? ` · última troca ${fmtDate(sp.last_refill)}` : "")),
+        sparkline(sp.history, sp.severity))))
+        : h("p", { class: "muted" }, "Sem leitura de insumos. Confira se a impressora responde SNMP (comunidade configurada no agente).")),
+    h("div", { class: "toolbar sheet-actions" },
+      swap ? h("button", { class: "btn primary sm", onclick: swap }, "Registrar troca de insumo") : null,
+      h("button", { class: "btn sm", onclick: () => { dlg.close(); goJobs({ printer_id: String(p.id) }); } }, "Ver impressões"),
+      h("button", { class: "btn sm", onclick: () => { dlg.close(); location.hash = "#impressoras"; } }, "Tarifa e cadastro")),
+    section("Dados da impressora", h("div", { class: "kv-grid" },
+      kvRow("Modelo / driver", p.driver), kvRow("Endereço IP", p.host_address), kvRow("Porta", p.port_name),
+      kvRow("Compartilhamento", p.share_name ? `\\\\${p.server}\\${p.share_name}` : null), kvRow("Colorida", p.is_color ? "Sim" : "Não"),
+      kvRow("Controle de impressão", CTRL_MODE_LABEL[p.control_mode] || "Desligado"))),
+    section("Uso nos últimos 30 dias", stackedBars(d.usage.days)),
+    section(`Falhas e alertas (${d.incidents.length})`, table([
+      { t: "Abertura", v: (i) => fmtDateTime.format(new Date(i.opened_at)) },
+      { t: "Ocorrência", cls: "doc", v: (i) => h("div", {}, h("strong", {}, i.title), i.ack_comment ? h("div", { class: "muted small" }, `${i.acknowledged_by}: ${i.ack_comment}`) : null) },
+      { t: "Duração", v: (i) => (i.resolved_at ? dur(i.duration_min) : h("span", { class: "neg" }, `aberta há ${dur(i.duration_min)}`)) },
+      { t: "Gravidade", v: (i) => pill(`sev-${i.severity}`, SEV[i.severity]) },
+    ], d.incidents, "Nenhuma falha registrada para esta impressora.")),
+    section(`Trocas de insumo registradas (${d.movements.length})`, table([
+      { t: "Quando", v: (m) => fmtDateTime.format(new Date(m.at)) },
+      { t: "Item", v: (m) => m.item },
+      { t: "Qtd.", r: true, v: (m) => `${Math.abs(m.quantity)} ${m.unit}` },
+      { t: "Observação", cls: "doc", v: (m) => m.comment || "—" },
+      { t: "Por", v: (m) => m.actor },
+    ], d.movements, "Nenhuma troca registrada. Use \"Registrar troca de insumo\" para baixar o estoque e manter o histórico.")),
+    d.compatible_stock.length ? section("Estoque compatível", table([
+      { t: "Item", v: (i) => h("strong", {}, i.name) },
+      { t: "Saldo", r: true, v: (i) => `${int(i.quantity)} ${i.unit}` },
+      { t: "Situação", v: (i) => pill(`sev-${i.severity}`, i.quantity <= 0 ? "Zerado" : SEV[i.severity]) },
+    ], d.compatible_stock, "", { onRow: (i) => { dlg.close(); itemDetail(i.id); } })) : null);
+}
+
+async function itemDetail(id) {
+  const [d, printers] = await Promise.all([api(`/api/v1/supplies/items/${id}/detail`), api("/api/v1/printers")]);
+  const it = d.item;
+  let dlg;
+  const refresh = () => { dlg?.close(); itemDetail(id).catch((e) => toast(e.message, true)); if (state.view === "insumos") render(); };
+  const maxM = Math.max(1, ...d.months.map((m) => Math.max(m.in, m.out)));
+  const months = d.months.length ? h("div", { class: "mbars" }, ...d.months.map((m) => h("div", { class: "mbar", title: `${monthLabel(m.month)}: +${m.in} / -${m.out}` },
+    h("div", { class: "mbar-cols" }, h("span", { class: "in", style: `height:${(m.in / maxM) * 100}%` }), h("span", { class: "out", style: `height:${(m.out / maxM) * 100}%` })),
+    h("small", {}, m.month.slice(5) + "/" + m.month.slice(2, 4)))))
+    : h("p", { class: "muted" }, "Sem movimentações ainda.");
+  dlg = sheet(`${KIND_LABEL[it.kind] || it.kind}${it.compatible_models ? " · " + it.compatible_models : ""}`, it.name,
+    h("div", { class: "sheet-badges" }, pill(`sev-${it.severity}`, it.quantity <= 0 ? "Zerado" : it.severity === "ok" ? "Estoque normal" : "Abaixo do mínimo"), it.active ? null : pill("neutral", "Inativo")),
+    h("div", { class: "stats" },
+      stat("Saldo", `${int(it.quantity)} ${it.unit}`, `mínimo ${int(it.min_quantity)}`, it.severity !== "ok" ? "bad" : ""),
+      stat("Cobertura", d.coverage_days == null ? "—" : `${int(d.coverage_days)} dias`, d.coverage_days == null ? "sem saídas nos últimos 90 dias" : `consumo de ~${fmtNum1.format(d.per_month)} por mês`),
+      stat("Sugestão de compra", d.suggested_order ? `${int(d.suggested_order)} ${it.unit}` : "—", d.suggested_order ? "para 60 dias + mínimo" : "estoque suficiente"),
+      stat("Valor em estoque", d.stock_value == null ? "—" : money(d.stock_value), it.unit_cost ? `${money(it.unit_cost)} por ${it.unit}` : "custo unitário não informado")),
+    can("gerir_insumos") ? h("div", { class: "toolbar sheet-actions" },
+      h("button", { class: "btn primary sm", onclick: () => stockMove(it, 1, printers, null, refresh) }, "Registrar entrada"),
+      h("button", { class: "btn sm", onclick: () => stockMove(it, -1, printers, null, refresh) }, "Registrar saída")) : null,
+    section("Entradas e saídas por mês", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "Entradas"),
+      h("span", {}, h("i", { style: "background:#e8710a" }), "Saídas")), months),
+    d.printers.length ? section("Impressoras que mais consumiram", rankList(d.printers.map((x) => ({ name: x.printer, pages: x.quantity })),
+      { fmt: (r) => `${int(r.pages)} ${it.unit}` })) : null,
+    section(`Movimentações (${d.movements.length})`, table([
+      { t: "Quando", v: (m) => fmtDateTime.format(new Date(m.at)) },
+      { t: "Qtd.", r: true, v: (m) => h("strong", { class: m.quantity > 0 ? "pos" : "neg" }, `${m.quantity > 0 ? "+" : ""}${m.quantity}`) },
+      { t: "Impressora", v: (m) => m.printer || "—" },
+      { t: "Observação", cls: "doc", v: (m) => m.comment || "—" },
+      { t: "Por", v: (m) => m.actor },
+    ], d.movements, "Nenhuma movimentação.")));
+}
+
+const REF_ACTIONS = {
+  printer: (a, close) => h("button", { class: "btn primary sm", onclick: () => { close(); printerHealth(a.ref_id).catch((e) => toast(e.message, true)); } }, "Abrir ficha da impressora"),
+  item: (a, close) => h("button", { class: "btn primary sm", onclick: () => { close(); itemDetail(a.ref_id).catch((e) => toast(e.message, true)); } }, "Abrir item do estoque"),
+  server: (a, close) => h("button", { class: "btn primary sm", onclick: () => { close(); location.hash = "#servidores"; } }, "Abrir servidores"),
+  department: (a, close) => h("button", { class: "btn primary sm", onclick: () => { close(); goJobs({ department_id: String(a.ref_id) }); } }, "Ver impressões do setor"),
+  quota: (a, close) => h("button", { class: "btn primary sm", onclick: () => { close(); location.hash = "#cotas"; } }, "Abrir cotas"),
+};
+
+function alertDetail(a, reload) {
+  let dlg;
+  const close = () => dlg.close();
+  const ack = () => openModal("Reconhecer alerta", [{ name: "comment", label: "Comentário (opcional)", max: 255, placeholder: "Ex.: chamado 4521 aberto, técnico a caminho" }], {
+    submit: "Reconhecer", intro: "Indica que alguém já está tratando. Os lembretes diários por e-mail param até o alerta piorar ou ser resolvido.",
+    onSubmit: async (v) => { await api("/api/v1/alerts/ack", { method: "POST", body: { key: a.key, comment: v.comment } }); toast("Alerta reconhecido."); close(); reload(); } });
+  const unack = async () => { await api(`/api/v1/alerts/ack?key=${encodeURIComponent(a.key)}`, { method: "DELETE" }); toast("Reconhecimento desfeito."); close(); reload(); };
+  dlg = sheet(a.topic_label || a.topic, a.title,
+    h("div", { class: "sheet-badges" }, pill(`sev-${a.severity}`, SEV[a.severity]), a.acknowledged_at ? pill("neutral", "Reconhecido") : null),
+    a.detail ? h("p", {}, a.detail) : null,
+    a.lines?.length ? h("ul", { class: "alert-lines" }, ...a.lines.map((l) => h("li", {}, l))) : null,
+    a.action ? h("div", { class: `action-box ${a.severity}` }, h("strong", {}, "O que fazer"), h("p", {}, a.action)) : null,
+    h("div", { class: "kv-grid" },
+      kvRow("Ativo desde", a.first_seen ? `${fmtDateTime.format(new Date(a.first_seen))} (${ago(a.first_seen)})` : "Primeira verificação automática ainda não rodou"),
+      kvRow("Avisos por e-mail", a.notify_count ? `${a.notify_count} (último ${ago(a.last_sent)})` : "Nenhum ainda"),
+      kvRow("Reconhecido por", a.acknowledged_by ? `${a.acknowledged_by} · ${ago(a.acknowledged_at)}` : "Ninguém"),
+      kvRow("Comentário", a.ack_comment)),
+    h("div", { class: "toolbar sheet-actions" },
+      a.ref_kind && REF_ACTIONS[a.ref_kind] ? REF_ACTIONS[a.ref_kind](a, close) : null,
+      can("gerir_alertas") ? (a.acknowledged_at ? h("button", { class: "btn sm", onclick: () => unack().catch((e) => toast(e.message, true)) }, "Desfazer reconhecimento")
+        : h("button", { class: "btn sm", onclick: ack }, "Reconhecer")) : null));
 }
 
 $("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));

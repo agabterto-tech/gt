@@ -1,4 +1,6 @@
 """Insumos: estoque (itens e movimentações) e níveis de toner lidos nas impressoras."""
+from datetime import UTC, datetime, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -6,10 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import Printer, PrinterSupply, PrintServer, SupplyItem, SupplyMovement
+from app.models import AlertIncident, Printer, PrinterSupply, PrintJob, PrintServer, SupplyItem, SupplyMovement, SupplyReading
 from app.schemas import MovementIn, SupplyItemIn, SupplyItemOut, SupplyItemUpdate
 from app.security import Principal, audit, current_principal, require
 from app.services.exporter import Col, export
+from app.services.periods import today_local, tz
 
 router = APIRouter(prefix="/api/v1/supplies", tags=["insumos"])
 
@@ -158,3 +161,111 @@ def export_supplies(kind: str = Query("levels", pattern="^(levels|items|movement
                 Col("Impressora", width=1.2), Col("Observação", width=2), Col("Por")]
         title = "Movimentações de estoque"
     return export(fmt, filename=f"insumos-{kind}", title=title, cols=cols, rows=rows, author=who.username)
+
+
+# ---------- detalhes (clique na impressora / no item) ----------
+def forecast(readings: list[tuple[datetime, int]]) -> dict:
+    """Consumo médio (% por dia) desde a última troca e previsão de quando acaba."""
+    if len(readings) < 2:
+        return {"pct_per_day": None, "days_left": None, "empty_on": None, "last_refill": None}
+    start = 0
+    for i in range(1, len(readings)):
+        if readings[i][1] > readings[i - 1][1] + 15:   # subiu muito: troca de cartucho
+            start = i
+    seg = readings[start:]
+    last_refill = readings[start][0] if start else None
+    if len(seg) < 2:
+        return {"pct_per_day": None, "days_left": None, "empty_on": None, "last_refill": last_refill}
+    t0 = seg[0][0]
+    xs = [(t - t0).total_seconds() / 86400 for t, _ in seg]
+    ys = [v for _, v in seg]
+    if xs[-1] < 0.5:
+        return {"pct_per_day": None, "days_left": None, "empty_on": None, "last_refill": last_refill}
+    n, mx, my = len(xs), sum(xs) / len(xs), sum(ys) / len(ys)
+    den = sum((x - mx) ** 2 for x in xs) or 1
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / den
+    if slope >= -0.01:
+        return {"pct_per_day": 0.0, "days_left": None, "empty_on": None, "last_refill": last_refill}
+    days = max(0.0, ys[-1] / -slope)
+    return {"pct_per_day": round(-slope, 2), "days_left": round(days, 1),
+            "empty_on": (seg[-1][0] + timedelta(days=days)).date(), "last_refill": last_refill, "n": n}
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+@router.get("/printers/{printer_id}")
+def printer_health(printer_id: int, db: Session = Depends(get_db), _: Principal = Depends(current_principal)) -> dict:
+    """Ficha da impressora: insumos com tendência e previsão, falhas, trocas e uso."""
+    from app.routers.alerts import incident_out
+    from app.services import reports
+
+    p = db.get(Printer, printer_id)
+    if p is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Impressora não encontrada")
+    srv = db.get(PrintServer, p.server_id)
+    since = datetime.now(UTC) - timedelta(days=90)
+    series: dict[str, list[tuple[datetime, int]]] = {}
+    for r in db.scalars(select(SupplyReading).where(SupplyReading.printer_id == p.id, SupplyReading.at >= since)
+                        .order_by(SupplyReading.at)):
+        series.setdefault(r.name, []).append((_aware(r.at), r.level_pct))
+    supplies = []
+    for s in db.scalars(select(PrinterSupply).where(PrinterSupply.printer_id == p.id).order_by(PrinterSupply.kind, PrinterSupply.name)):
+        pts = series.get(s.name, [])
+        supplies.append({"name": s.name, "kind": s.kind, "color": s.color, "level_pct": s.level_pct,
+                         "severity": supply_severity(s.level_pct), "updated_at": s.updated_at,
+                         "history": [{"at": t, "pct": v} for t, v in pts[-200:]], **forecast(pts)})
+    order = {"critico": 0, "atencao": 1, "desconhecido": 2, "ok": 3}
+    supplies.sort(key=lambda x: (order[x["severity"]], x["name"]))
+    moves = db.execute(select(SupplyMovement, SupplyItem.name, SupplyItem.unit).join(SupplyItem, SupplyItem.id == SupplyMovement.item_id)
+                       .where(SupplyMovement.printer_id == p.id).order_by(SupplyMovement.at.desc()).limit(30)).all()
+    incidents = db.scalars(select(AlertIncident).where(AlertIncident.ref_kind == "printer", AlertIncident.ref_id == p.id)
+                           .order_by(AlertIncident.opened_at.desc()).limit(30)).all()
+    today = today_local()
+    usage = reports.daily(db, today - timedelta(days=29), today, where=(PrintJob.printer_id == p.id,))
+    model = (p.driver or "").lower()
+    stock = [_out(i) for i in db.scalars(select(SupplyItem).where(SupplyItem.active.is_(True)).order_by(SupplyItem.name))
+             if i.compatible_models and model and any(w.strip().lower() in model for w in i.compatible_models.split(",") if len(w.strip()) >= 3)]
+    return {
+        "printer": {"id": p.id, "name": p.name, "server": srv.name if srv else None, "location": p.location, "driver": p.driver,
+                    "host_address": p.host_address, "port_name": p.port_name, "share_name": p.share_name, "status": p.status,
+                    "is_color": p.is_color, "inventory_at": p.inventory_at, "control_mode": p.control_mode, "active": p.active},
+        "supplies": supplies,
+        "movements": [{"at": m.at, "item": n, "unit": u, "quantity": m.quantity, "comment": m.comment, "actor": m.actor}
+                      for m, n, u in moves],
+        "incidents": [incident_out(i) for i in incidents],
+        "usage": {"days": usage, "pages_30d": sum(d["pages"] for d in usage), "color_30d": sum(d["color_pages"] for d in usage), "cost_30d": sum(d["cost"] for d in usage)},
+        "compatible_stock": stock,
+    }
+
+
+@router.get("/items/{item_id}/detail")
+def item_detail(item_id: int, db: Session = Depends(get_db), _: Principal = Depends(current_principal)) -> dict:
+    """Ficha do item: saldo, cobertura em dias, consumo mensal, para onde foi e movimentações."""
+    item = _item(db, item_id)
+    moves = db.execute(select(SupplyMovement, Printer.name).outerjoin(Printer, Printer.id == SupplyMovement.printer_id)
+                       .where(SupplyMovement.item_id == item.id).order_by(SupplyMovement.at.desc()).limit(300)).all()
+    now = datetime.now(UTC)
+    out_90 = -sum(m.quantity for m, _ in moves if m.quantity < 0 and _aware(m.at) >= now - timedelta(days=90))
+    per_day = out_90 / 90
+    months: dict[str, dict] = {}
+    for m, _ in moves:
+        key = _aware(m.at).astimezone(tz()).strftime("%Y-%m")
+        d = months.setdefault(key, {"month": key, "in": 0, "out": 0})
+        d["in" if m.quantity > 0 else "out"] += abs(m.quantity)
+    printers: dict[str, int] = {}
+    for m, pn in moves:
+        if m.quantity < 0 and pn:
+            printers[pn] = printers.get(pn, 0) + -m.quantity
+    return {
+        "item": _out(item),
+        "stock_value": float(item.unit_cost * item.quantity) if item.unit_cost is not None else None,
+        "out_90d": out_90, "per_month": round(per_day * 30, 1),
+        "coverage_days": round(item.quantity / per_day) if per_day > 0 else None,
+        "suggested_order": max(0, round(per_day * 60) + item.min_quantity - item.quantity) if per_day > 0 else None,
+        "months": sorted(months.values(), key=lambda x: x["month"])[-12:],
+        "printers": sorted(({"printer": k, "quantity": v} for k, v in printers.items()), key=lambda x: -x["quantity"])[:10],
+        "movements": [{"id": m.id, "at": m.at, "quantity": m.quantity, "printer": pn, "comment": m.comment, "actor": m.actor}
+                      for m, pn in moves],
+    }
