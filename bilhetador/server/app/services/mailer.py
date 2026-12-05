@@ -30,11 +30,16 @@ def smtp_configured(settings: Settings) -> bool:
     return bool(settings.smtp_host)
 
 
-def send_mail(settings: Settings, to: str, subject: str, html: str, text: str) -> None:
+def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
+              attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+    """Envia e-mail; `attachments` = [(nome do arquivo, conteúdo, mime "tipo/subtipo")]."""
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, to, subject
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
+    for filename, content, mime in attachments or []:
+        maintype, subtype = mime.split(";")[0].split("/", 1)
+        msg.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
     context = ssl.create_default_context()
     if settings.smtp_security == "ssl":
         client = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20, context=context)

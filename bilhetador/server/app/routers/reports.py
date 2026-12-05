@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.config import get_settings
-from app.models import Department, PrintJob, Printer, PrintServer, User
+from app.models import Department, PrintJob, Printer, PrintServer, User, UserGroup
 from app.schemas import JobOut, ManualJobIn, Page
 from app.security import Principal, audit, current_principal, require
 from app.services import manual, reports
@@ -39,17 +39,18 @@ def job_filter(user_id: int | None = None, printer_id: int | None = None, server
                department_id: int | None = None, color: bool | None = None, duplex: bool | None = None,
                min_pages: int | None = Query(None, ge=0), max_pages: int | None = Query(None, ge=0),
                document: str | None = Query(None, max_length=100),
-               client_host: str | None = Query(None, max_length=100),
+               client_host: str | None = Query(None, max_length=100), group_id: int | None = None,
                who: Principal = Depends(require("ver_relatorios"))) -> tuple:
     scope = (PrintJob.department_id.in_(who.departments),) if who.departments else ()
     return scope + reports.job_conditions(user_id=user_id, printer_id=printer_id, server_id=server_id,
                                   department_id=department_id, color=color, duplex=duplex, min_pages=min_pages,
-                                  max_pages=max_pages, document=document, client_host=client_host)
+                                  max_pages=max_pages, document=document, client_host=client_host, group_id=group_id)
 
 
 FILTER_LABELS = {"q": "Busca", "department_id": "Setor", "server_id": "Servidor", "printer_id": "Impressora",
                  "user_id": "Usuário", "color": "Cor", "duplex": "Frente e verso", "min_pages": "Mín. de páginas",
-                 "max_pages": "Máx. de páginas", "document": "Documento contém", "client_host": "Estação"}
+                 "max_pages": "Máx. de páginas", "document": "Documento contém", "client_host": "Estação",
+                 "group_id": "Grupo"}
 
 
 def describe_filters(db: Session, request: Request, p: tuple[date, date] | None = None,
@@ -58,7 +59,8 @@ def describe_filters(db: Session, request: Request, p: tuple[date, date] | None 
     out: dict[str, str] = {}
     if p:
         out["Período"] = f"{p[0]:%d/%m/%Y} a {p[1]:%d/%m/%Y}"
-    models = {"department_id": Department, "server_id": PrintServer, "printer_id": Printer, "user_id": User}
+    models = {"department_id": Department, "server_id": PrintServer, "printer_id": Printer, "user_id": User,
+              "group_id": UserGroup}
     for key, label in FILTER_LABELS.items():
         val = request.query_params.get(key)
         if not val:
@@ -129,6 +131,7 @@ REPORT_META = {
     "printer": ("Consumo por impressora", ["Impressora", "Servidor"]),
     "server": ("Consumo por servidor", ["Servidor", "Descrição"]),
     "client": ("Consumo por estação", ["Estação", None]),
+    "group": ("Consumo por grupo", ["Grupo", "Descrição"]),
     "day": ("Consumo por dia", ["Dia", None]),
     "month": ("Consumo por mês", ["Mês", None]),
 }
@@ -237,6 +240,7 @@ def quotas(month: date | None = None, db: Session = Depends(get_db),
     if who.departments:
         data["users"] = [u for u in data["users"] if u["department_id"] in who.departments]
         data["departments"] = [d for d in data["departments"] if d["id"] in who.departments]
+        data["groups"] = []
     return data
 
 
@@ -301,6 +305,7 @@ def export_quotas(fmt: str = Query("xlsx", pattern="^(csv|xlsx|pdf)$"), db: Sess
     data = quotas(None, db, who)
     labels = {"ok": "Dentro", "alerta": "Atenção", "excedida": "Excedida", "sem_cota": "Sem cota"}
     rows = [["Setor", d["name"], None, d["quota"], d["used"], d["pct"], labels[d["status"]]] for d in data["departments"]]
+    rows += [["Grupo", g["name"], None, g["quota"], g["used"], g["pct"], labels[g["status"]]] for g in data["groups"]]
     rows += [["Usuário", u["display_name"] or u["username"], u["username"], u["quota"], u["used"], u["pct"],
               labels[u["status"]]] for u in data["users"]]
     cols = [Col("Tipo", width=0.7), Col("Nome", width=2), Col("Login", width=1.2), Col("Cota", "int"),

@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import PanelAccount
+from app.models import PanelAccount, User
 from app.schemas import LoginRequest, Me
-from app.security import (SESSION_COOKIE, Principal, audit, current_principal, issue_token, principal_from_account,
+from app.security import (SESSION_COOKIE, Principal, audit, any_principal, issue_token, principal_from_account, principal_self,
                           verify_password)
 from app.services import ad
 from app.services.ingest import normalize_username
@@ -47,7 +47,16 @@ def _account_login(db: Session, username: str, password: str) -> Principal | Non
     settings = get_settings()
     acct = db.scalar(select(PanelAccount).where(PanelAccount.username == normalize_username(username)))
     if acct is None:
-        return ad.authenticate(settings, username, password)
+        found = ad.verify_credentials(settings, username, password)
+        if found is None:
+            return None
+        sam, display, groups = found
+        principal = ad.principal_for_groups(settings, sam, display, groups)
+        if principal is None and settings.portal_enabled:
+            user = db.scalar(select(User).where(User.username == sam))
+            if user is not None and user.active:
+                principal = principal_self(sam, user.display_name or display)
+        return principal
     if not acct.active:
         return None
     if acct.auth == "local":
@@ -89,5 +98,5 @@ def logout(response: Response) -> None:
 
 
 @router.get("/me", response_model=Me)
-def me(principal: Principal = Depends(current_principal)) -> Me:
+def me(principal: Principal = Depends(any_principal)) -> Me:
     return _me(principal)

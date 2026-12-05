@@ -67,7 +67,10 @@ def authenticate(settings: Settings, username: str, password: str) -> Principal 
     found = verify_credentials(settings, username, password)
     if found is None:
         return None
-    sam, display, groups = found
+    return principal_for_groups(settings, *found)
+
+
+def principal_for_groups(settings: Settings, sam: str, display: str, groups: set[str]) -> Principal | None:
     if settings.ldap_admin_group_dn and settings.ldap_admin_group_dn.lower() in groups:
         return principal_from_group(sam, display, "admin")
     if settings.ldap_viewer_group_dn and settings.ldap_viewer_group_dn.lower() in groups:

@@ -10,7 +10,7 @@ const monthLabel = (ym) => fmtMonth.format(new Date(`${ym}-15T12:00:00`));
 const fmtMoney = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const fmtDateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const SVG_NS = "http://www.w3.org/2000/svg";
-const ROLES = { admin: "Administrador", gestor: "Gestor de setor", operador: "Operador de impressão", consulta: "Consulta", personalizado: "Personalizado", viewer: "Consulta" };
+const ROLES = { admin: "Administrador", gestor: "Gestor de setor", operador: "Operador de impressão", consulta: "Consulta", personalizado: "Personalizado", viewer: "Consulta", usuario: "Colaborador" };
 
 /* ---------- utilidades DOM ---------- */
 function h(tag, attrs = {}, ...children) {
@@ -90,10 +90,14 @@ function startApp() {
   $("#me-name").textContent = state.me.display_name;
   $("#me-role").textContent = ROLES[state.me.role] || state.me.role;
   $("#me-avatar").textContent = state.me.display_name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
-  document.querySelectorAll("[data-perm]").forEach((el) => (el.hidden = !el.dataset.perm.split(" ").some(can)));
+  // usuário comum da rede vê só o portal "Meu consumo"; a equipe vê o que as permissões liberam
+  document.querySelectorAll("#nav > *").forEach((el) => {
+    el.hidden = isPortal() ? el.dataset.view !== "meu"
+      : el.dataset.view === "meu" || (!!el.dataset.perm && !el.dataset.perm.split(" ").some(can));
+  });
   if (!state.start) setRange("month");
   route();
-  refreshBadge(); setInterval(refreshBadge, 120000);
+  if (!isPortal()) { refreshBadge(); clearInterval(state.badgeTimer); state.badgeTimer = setInterval(refreshBadge, 120000); }
 }
 async function refreshBadge() {
   try {
@@ -101,6 +105,10 @@ async function refreshBadge() {
     const b = $("#badge-alerts"), n = a.critical + a.warning;
     b.hidden = !n; b.textContent = n; b.style.background = a.critical ? "#d6103f" : "#e8710a";
   } catch { /* sem permissão ou offline */ }
+  if (can("gerir_reembolsos")) {
+    try { const r = await api("/api/v1/refunds?status=pendente"), b = $("#badge-refunds"); b.hidden = !r.length; b.textContent = r.length; }
+    catch { /* offline */ }
+  }
 }
 
 /* ---------- período ---------- */
@@ -135,7 +143,7 @@ async function jobDetail(id) {
   const j = await api(`/api/v1/jobs/${id}`);
   const dlg = h("dialog", { class: "modal wide" });
   const row = (label, value) => h("div", { class: "kv" }, h("span", {}, label), h("strong", {}, value ?? "—"));
-  const go = (patch, view = "extrato") => { Object.assign(fs("jobs"), { department_id: "", server_id: "", printer_id: "", q: "", client_host: "", document: "", color: "", duplex: "", min_pages: "", max_pages: "" }, patch, { page: 1 }); dlg.close(); if (location.hash === `#${view}`) render(); else location.hash = `#${view}`; };
+  const go = (patch, view = "extrato") => { Object.assign(fs("jobs"), { department_id: "", group_id: "", server_id: "", printer_id: "", q: "", client_host: "", document: "", color: "", duplex: "", min_pages: "", max_pages: "" }, patch, { page: 1 }); dlg.close(); if (location.hash === `#${view}`) render(); else location.hash = `#${view}`; };
   const size = j.size_bytes ? `${fmtInt.format(Math.round(j.size_bytes / 1024))} KB` : null;
   dlg.append(h("div", { class: "modal-body" },
     h("div", { class: "job-head" }, h("div", {}, h("p", { class: "eyebrow" }, j.manual ? "Lançamento manual" : `Trabalho ${j.spool_job_id ?? ""}`),
@@ -158,7 +166,8 @@ async function jobDetail(id) {
       h("a", { class: "btn sm", href: `#usuario/${j.user_id}`, onclick: () => dlg.close() }, "Abrir usuário"),
       h("button", { class: "btn sm", onclick: () => go({ q: j.username }) }, "Impressões deste usuário"),
       h("button", { class: "btn sm", onclick: () => go({ printer_id: String(j.printer_id) }) }, "Desta impressora"),
-      j.client_host ? h("button", { class: "btn sm", onclick: () => go({ client_host: j.client_host }) }, "Desta estação") : null),
+      j.client_host ? h("button", { class: "btn sm", onclick: () => go({ client_host: j.client_host }) }, "Desta estação") : null,
+      can("gerir_reembolsos") && Number(j.cost) > 0 ? h("button", { class: "btn sm", onclick: () => { dlg.close(); refundModal(j); } }, "Reembolsar") : null),
     h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -190,8 +199,9 @@ const fs = (name) => (FS[name] ||= {});
 let LK = null;                          // listas de apoio (impressoras, servidores, setores)
 async function lookups() {
   if (!LK) {
-    const [printers, servers, departments] = await Promise.all([api("/api/v1/printers"), api("/api/v1/servers"), api("/api/v1/departments")]);
-    LK = { printers, servers, departments };
+    const [printers, servers, departments, groups] = await Promise.all([api("/api/v1/printers"), api("/api/v1/servers"),
+      api("/api/v1/departments"), api("/api/v1/groups")]);
+    LK = { printers, servers, departments, groups };
   }
   return LK;
 }
@@ -242,11 +252,12 @@ async function withFilters(defs, st, build) {
   return [fbar(defs, st, load), out];
 }
 
-const JF_KEYS = ["department_id", "server_id", "printer_id", "color", "duplex", "min_pages", "max_pages", "document", "client_host"];
+const JF_KEYS = ["department_id", "group_id", "server_id", "printer_id", "color", "duplex", "min_pages", "max_pages", "document", "client_host"];
 const jobParams = (st, extra = []) => Object.fromEntries([...JF_KEYS, ...extra].map((k) => [k, st[k]]));
 const jobDefs = (lk, extra = []) => [
   ...extra,
   { key: "department_id", label: "Setor", type: "select", options: opt("Todos os setores", lk.departments.map((d) => [d.id, d.name])) },
+  ...(lk.groups.length ? [{ key: "group_id", label: "Grupo", type: "select", options: opt("Todos os grupos", lk.groups.map((g) => [g.id, g.name])) }] : []),
   { key: "server_id", label: "Servidor", type: "select", options: opt("Todos os servidores", lk.servers.map((x) => [x.id, x.name])) },
   { key: "printer_id", label: "Impressora", type: "select", options: opt("Todas as impressoras", lk.printers.map((p) => [p.id, p.name])) },
   { key: "color", label: "Cor", type: "select", options: [["", "PB e cor"], ["false", "Somente PB"], ["true", "Somente cor"]] },
@@ -272,12 +283,18 @@ const VIEWS = {
   servidores: { title: "Servidores de impressão", eyebrow: "Coleta", period: false, render: viewServers },
   auditoria: { title: "Auditoria", eyebrow: "Segurança", period: false, render: viewAudit },
   acessos: { title: "Acessos e permissões", eyebrow: "Segurança", period: false, render: viewAccess },
+  meu: { title: "Meu consumo", eyebrow: "Autoatendimento", period: false, render: viewMe },
+  reembolsos: { title: "Pedidos de reembolso", eyebrow: "Controle", period: false, render: viewRefunds },
+  grupos: { title: "Grupos de usuários", eyebrow: "Cadastros", period: false, render: viewGroups },
+  agendados: { title: "Relatórios agendados", eyebrow: "Análise", period: false, render: viewSchedules },
 };
+const isPortal = () => state.me?.role === "usuario";
 window.addEventListener("hashchange", route);
 function route() {
-  const home = can("ver_relatorios") ? "painel" : "insumos";
+  const home = isPortal() ? "meu" : can("ver_relatorios") ? "painel" : "insumos";
   const [name, param] = (location.hash.slice(1) || home).split("/");
-  state.view = VIEWS[name] ? name : home;
+  state.view = VIEWS[name] && (name === "meu") === isPortal() ? name : home;
+  if (state.view !== name && location.hash) history.replaceState(null, "", `#${state.view}`);
   state.param = param;
   LK = null;
   clearInterval(state.timer);
@@ -566,7 +583,7 @@ async function viewJobs() {
 }
 
 const REPORT_KINDS = [["department", "Por setor / centro de custo"], ["user", "Por usuário"], ["printer", "Por impressora"], ["server", "Por servidor"],
-  ["client", "Por estação"], ["month", "Por mês"], ["day", "Por dia"]];
+  ["client", "Por estação"], ["group", "Por grupo"], ["month", "Por mês"], ["day", "Por dia"]];
 async function viewReports() {
   const lk = await lookups();
   return withFilters(jobDefs(lk, [
@@ -579,6 +596,7 @@ const reportDrill = (k) => ({
   department: (r) => r.id && goJobs({ department_id: String(r.id) }),
   printer: (r) => goJobs({ printer_id: String(r.id) }),
   server: (r) => goJobs({ server_id: String(r.id) }),
+  group: (r) => goJobs({ group_id: String(r.id) }),
   client: (r) => goJobs({ client_host: r.name === "(sem estação)" ? "" : r.name }),
   day: (r) => { state.start = r.name; state.end = r.name; goJobs({}); },
   month: (r) => { const [y, m] = r.name.split("-").map(Number); state.start = `${r.name}-01`; state.end = localIso(new Date(y, m, 0)); goJobs({}); },
@@ -614,22 +632,26 @@ async function viewQuotas() {
   const defs = [
     { key: "q", label: "Buscar", placeholder: "Nome ou login", wide: true },
     { key: "status", label: "Situação", type: "select", options: opt("Todas", Object.entries(QUOTA_LABEL)) },
-    { key: "scope", label: "Mostrar", type: "select", options: [["", "Setores e usuários"], ["dept", "Somente setores"], ["user", "Somente usuários"]] },
+    { key: "scope", label: "Mostrar", type: "select", options: [["", "Setores, grupos e usuários"], ["dept", "Somente setores"], ["group", "Somente grupos"], ["user", "Somente usuários"]] },
     { key: "min_pct", label: "Consumo mínimo (%)", type: "number", min: 0, placeholder: "0" },
   ];
   return withFilters(defs, fs("cotas"), (st) => quotasBody(q, st));
 }
 function quotasBody(q, st) {
   const ok = (r, name) => has(name, st.q) && (!st.status || r.status === st.status) && (st.min_pct === "" || st.min_pct == null || (r.pct ?? 0) >= Number(st.min_pct));
+  const groups = (q.groups || []).filter((r) => ok(r, `${r.name}`));
   const depts = q.departments.filter((r) => ok(r, `${r.name}`)), users = q.users.filter((r) => ok(r, `${r.display_name} ${r.username}`));
   const quotaCol = (r) => (r.quota ? h("div", { style: "min-width:180px" }, h("div", { class: "small num" }, `${int(r.used)} de ${int(r.quota)} (${fmtPct.format(r.pct)}%)`),
     h("div", { class: `bar ${r.status}` }, h("span", { style: `width:${Math.min(100, r.pct)}%` }))) : h("span", { class: "muted" }, `${int(r.used)} páginas`));
   return [
     h("div", { class: "toolbar page-actions" }, exportMenu((f) => `/api/v1/quotas/export?fmt=${f}`, "Exportar cotas")),
-    st.scope === "user" ? null : card(`Setores · ${monthLabel(q.month)}`, null, table([
+    st.scope && st.scope !== "dept" ? null : card(`Setores · ${monthLabel(q.month)}`, null, table([
       { t: "Setor", v: (r) => r.name }, { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
     ], depts, "Nenhum setor com esses filtros.")),
-    st.scope === "dept" ? null : card(`Usuários · ${monthLabel(q.month)}`, h("span", { class: "muted small" }, "Cotas são definidas em Usuários e Setores"), table([
+    (st.scope && st.scope !== "group") || !q.groups?.length ? null : card(`Grupos · ${monthLabel(q.month)}`, h("a", { class: "small", href: "#grupos" }, "Gerenciar grupos"), table([
+      { t: "Grupo", v: (r) => r.name }, { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
+    ], groups, "Nenhum grupo com esses filtros.")),
+    st.scope && st.scope !== "user" ? null : card(`Usuários · ${monthLabel(q.month)}`, h("span", { class: "muted small" }, "Cotas são definidas em Usuários e Setores"), table([
       { t: "Usuário", v: (r) => h("div", {}, h("strong", {}, r.display_name || r.username), h("div", { class: "muted small" }, r.username)) },
       { t: "Consumo", v: quotaCol }, { t: "Situação", v: (r) => pill(r.status, QUOTA_LABEL[r.status]) },
     ], users.slice(0, 200), "Nenhum usuário com esses filtros.")),
@@ -743,16 +765,17 @@ const BULK_ACTIONS = [
   ["set_quota", "Definir cota mensal"], ["clear_quota", "Remover cota"], ["set_department", "Mudar de setor"],
   ["add_credit", "Lançar crédito / débito"], ["activate", "Ativar"], ["deactivate", "Desativar"],
   ["set_restricted", "Marcar como restrito"], ["clear_restricted", "Remover restrição"],
+  ["add_to_group", "Adicionar a um grupo"], ["remove_from_group", "Remover de um grupo"],
 ];
 
 async function viewUsers() {
-  const depts = await api("/api/v1/departments");
+  const [depts, groups] = await Promise.all([api("/api/v1/departments"), api("/api/v1/groups")]);
   const st = Object.assign(fs("usuarios"), { page: 1 });
   st.sort ||= "username";
   const selected = new Set();
   const body = h("div");
   const bulkCount = h("strong");
-  const bulkSelect = h("select", { "aria-label": "Ação em lote" }, BULK_ACTIONS.map(([v, l]) => h("option", { value: v }, l)));
+  const bulkSelect = h("select", { "aria-label": "Ação em lote" }, BULK_ACTIONS.filter(([v]) => !v.includes("group") || (can("gerir_grupos") && groups.length)).map(([v, l]) => h("option", { value: v }, l)));
   const bulkBar = h("div", { class: "bulkbar", hidden: true }, bulkCount, bulkSelect,
     h("button", { class: "btn primary sm", onclick: () => runBulk() }, "Aplicar"),
     h("button", { class: "btn sm", onclick: () => { selected.clear(); load(); } }, "Limpar seleção"));
@@ -762,6 +785,7 @@ async function viewUsers() {
   const userDefs = [
     { key: "q", label: "Buscar", placeholder: "Nome, login, e-mail ou matrícula", wide: true },
     { key: "department_id", label: "Setor", type: "select", options: [["", "Todos os setores"], ["0", "Sem setor"], ...depts.map((d) => [d.id, d.name])] },
+    ...(groups.length ? [{ key: "group_id", label: "Grupo", type: "select", options: opt("Todos os grupos", groups.map((g) => [g.id, g.name])) }] : []),
     { key: "active", label: "Situação", type: "select", options: [["", "Ativos e inativos"], ["true", "Somente ativos"], ["false", "Somente inativos"]] },
     { key: "quota", label: "Cota", type: "select", options: [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"], ["nearing", "Perto da cota (80%+)"], ["exceeded", "Cota excedida"]] },
     { key: "restricted", label: "Restrição", type: "select", options: [["", "Todos"], ["true", "Restritos"], ["false", "Não restritos"]] },
@@ -779,6 +803,7 @@ async function viewUsers() {
     const label = BULK_ACTIONS.find(([v]) => v === action)[1];
     if (action === "set_quota") openModal(label, [{ name: "v", label: "Cota mensal (páginas)", type: "number", min: 0, step: 1, required: true }], { onSubmit: (v) => send(v.v) });
     else if (action === "set_department") openModal(label, [{ name: "v", label: "Setor", type: "select", options: deptOptions(depts).slice(1) }], { onSubmit: (v) => send(v.v) });
+    else if (action.endsWith("_group")) openModal(label, [{ name: "v", label: "Grupo", type: "select", options: groups.map((g) => [g.id, g.name]) }], { onSubmit: (v) => send(v.v) });
     else if (action === "add_credit") openModal(label, [
       { name: "v", label: "Valor (R$)", type: "number", step: 0.01, required: true, hint: "Use valor negativo para debitar" },
       { name: "c", label: "Motivo", max: 255 }], { onSubmit: (v) => send(v.v, v.c) });
@@ -1224,6 +1249,243 @@ async function viewAudit() {
       { t: "Ação", v: (r) => pill(r.action === "login_falhou" ? "excedida" : r.action.endsWith("excluido") ? "alerta" : "neutral", r.label || r.action) },
       { t: "Detalhe", cls: "doc", v: (r) => r.detail || "" },
     ], rows, "Nenhum evento com esses filtros."));
+  });
+}
+
+/* ---------- portal do usuário ---------- */
+const REFUND_LABEL = { pendente: "Pendente", aprovado: "Aprovado", recusado: "Recusado" };
+const REFUND_PILL = { pendente: "alerta", aprovado: "ok", recusado: "excedida" };
+const refundPill = (st) => pill(REFUND_PILL[st] || "neutral", REFUND_LABEL[st] || st);
+
+async function viewMe() {
+  const d = await api("/api/v1/me/summary");
+  const u = d.user, m = d.month;
+  const quotaBox = d.quota
+    ? h("div", {}, h("div", { class: "small num" }, `${int(m.pages)} de ${int(d.quota)} páginas (${fmtPct.format(d.quota_pct)}%)`),
+      h("div", { class: `bar ${d.quota_pct >= 100 ? "excedida" : d.quota_pct >= 80 ? "alerta" : "ok"}` }, h("span", { style: `width:${Math.min(100, d.quota_pct)}%` })))
+    : h("span", { class: "muted" }, "Sem cota definida");
+  const st = fs("meu");
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Documento ou impressora", wide: true },
+    { key: "start", label: "De", type: "date" },
+    { key: "end", label: "Até", type: "date" },
+  ];
+  const reload = () => render();
+  const jobs = await withFilters(defs, st, async () => {
+    st.page ||= 1;
+    const data = await api(`/api/v1/me/jobs?${new URLSearchParams(clean({ q: st.q, start: st.start, end: st.end, page: st.page, page_size: 30 }))}`);
+    const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+    return card("Minhas impressões", null, table([
+      { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
+      { t: "Documento", cls: "doc", v: (j) => h("div", {}, j.document || "—", h("div", { class: "muted small" }, j.printer)) },
+      { t: "Páginas", r: true, v: (j) => h("div", {}, h("strong", {}, int(j.total_pages)), h("div", { class: "muted small" }, j.color ? "Cor" : "PB")) },
+      { t: "Custo", r: true, v: (j) => money(j.cost) },
+      { t: "Reembolso", v: (j) => (j.refund_status ? refundPill(j.refund_status) : j.can_refund
+        ? h("button", { class: "btn sm", onclick: () => openModal("Pedir reembolso", [
+          { name: "reason", label: "O que aconteceu?", type: "textarea", max: 255, required: true },
+        ], { submit: "Enviar pedido", intro: `${j.document || "Impressão"} · ${int(j.total_pages)} páginas · ${money(j.cost)}. O gestor do seu setor analisa o pedido.`,
+          onSubmit: async (v) => {
+            if (!v.reason) throw new Error("Descreva o motivo");
+            await api("/api/v1/me/refunds", { method: "POST", body: { job_id: j.id, reason: v.reason } });
+            toast("Pedido enviado."); reload();
+          } }) }, "Pedir reembolso") : h("span", { class: "muted small" }, "—")) },
+    ], data.items, "Nenhuma impressão nesse período."),
+    h("div", { class: "pager" }, h("span", {}, `${int(data.total)} impressões · página ${data.page} de ${pages}`),
+      h("div", { class: "toolbar" },
+        h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { st.page--; render(); } }, "Anterior"),
+        h("button", { class: "btn sm", disabled: data.page >= pages, onclick: () => { st.page++; render(); } }, "Próxima"))));
+  });
+  return [
+    h("div", { class: "card me-head" }, h("div", {}, h("p", { class: "eyebrow" }, "Olá"), h("h2", {}, u.display_name || u.username),
+      h("p", { class: "muted small" }, [u.username, u.department, ...u.groups].filter(Boolean).join(" · "))),
+      u.restricted ? pill("alerta", "Conta restrita") : null),
+    h("div", { class: "grid kpis" },
+      kpi("Páginas no mês", int(m.pages), h("span", { class: "delta flat" }, `${int(m.jobs)} impressões`), true),
+      kpi("Custo no mês", money(m.cost), h("span", { class: "delta flat" }, `${int(m.color_pages)} páginas coloridas`)),
+      kpi("Cota mensal", d.quota ? int(d.quota) : "—", quotaBox),
+      kpi("Saldo", d.balance == null ? "—" : money(d.balance), h("span", { class: "delta flat" }, d.balance == null ? "Sem saldo controlado" : "Créditos e reembolsos"))),
+    h("div", { class: "grid two" },
+      card("Últimos 30 dias", null, stackedBars(d.daily)),
+      card("Onde imprimi neste mês", null, rankList(d.top_printers, { sub: (r) => r.detail }))),
+    ...jobs,
+    card("Meus pedidos de reembolso", null, table([
+      { t: "Pedido em", v: (r) => fmtDateTime.format(new Date(r.created_at)) },
+      { t: "Motivo", cls: "doc", v: (r) => r.reason },
+      { t: "Valor", r: true, v: (r) => money(r.amount) },
+      { t: "Situação", v: (r) => h("div", {}, refundPill(r.status), r.decision_comment ? h("div", { class: "muted small" }, r.decision_comment) : null) },
+    ], d.refunds, `Nenhum pedido. Você pode pedir reembolso de impressões com problema em até ${d.refund_window_days} dias.`)),
+  ];
+}
+
+/* ---------- reembolsos ---------- */
+function refundModal(j) {
+  openModal("Reembolsar impressão", [{ name: "reason", label: "Motivo", type: "textarea", max: 255, required: true }], {
+    submit: "Reembolsar", intro: `${j.display_name || j.username} · ${int(j.total_pages)} páginas · ${money(j.cost)} volta como crédito no saldo.`,
+    onSubmit: async (v) => {
+      if (!v.reason) throw new Error("Informe o motivo");
+      await api("/api/v1/refunds", { method: "POST", body: { job_id: j.id, reason: v.reason } });
+      toast("Reembolso lançado."); refreshBadge();
+    } });
+}
+
+async function viewRefunds() {
+  const st = fs("reembolsos");
+  st.status ??= "pendente";
+  const defs = [
+    { key: "status", label: "Situação", type: "select", def: "pendente", options: [["", "Todas"], ["pendente", "Pendentes"], ["aprovado", "Aprovados"], ["recusado", "Recusados"]] },
+    { key: "q", label: "Buscar", placeholder: "Usuário, documento ou motivo", wide: true },
+  ];
+  return withFilters(defs, st, async () => {
+    const rows = (await api(`/api/v1/refunds?${new URLSearchParams(clean({ status: st.status }))}`))
+      .filter((r) => has(`${r.username} ${r.display_name} ${r.reason} ${r.job?.document} ${r.job?.printer}`, st.q));
+    const decide = (r, approve) => openModal(approve ? "Aprovar reembolso" : "Recusar reembolso",
+      [{ name: "comment", label: approve ? "Comentário (opcional)" : "Motivo da recusa", type: "textarea", max: 255 }], {
+        submit: approve ? "Aprovar e creditar" : "Recusar", danger: !approve,
+        intro: `${r.display_name || r.username} · ${money(r.amount)} · "${r.reason}"`,
+        onSubmit: async (v) => {
+          await api(`/api/v1/refunds/${r.id}/decide`, { method: "POST", body: { approve, comment: v.comment } });
+          toast(approve ? "Reembolso aprovado e creditado." : "Pedido recusado."); refreshBadge(); render();
+        } });
+    const total = rows.reduce((a, r) => a + Number(r.amount), 0);
+    return card(`Pedidos (${int(rows.length)}) · ${money(total)}`, null, table([
+      { t: "Pedido em", v: (r) => h("div", {}, fmtDateTime.format(new Date(r.created_at)), h("div", { class: "muted small" }, `por ${r.requested_by}`)) },
+      { t: "Usuário", v: (r) => h("div", {}, h("a", { class: "ulink", href: `#usuario/${r.user_id}` }, r.display_name || r.username), h("div", { class: "muted small" }, r.username)) },
+      { t: "Impressão e motivo", cls: "doc", v: (r) => h("div", {}, h("strong", {}, r.reason), h("div", { class: "muted small" },
+        `${r.job?.document || "—"} · ${r.job?.printer || ""} · ${int(r.job?.total_pages)} pág · ${fmtDateTime.format(new Date(r.job?.printed_at))}`)) },
+      { t: "Valor", r: true, v: (r) => money(r.amount) },
+      { t: "Situação", v: (r) => h("div", {}, refundPill(r.status), r.decided_by ? h("div", { class: "muted small" }, `${r.decided_by}${r.decision_comment ? ": " + r.decision_comment : ""}`) : null) },
+      { t: "", cls: "actions", v: (r) => (r.status === "pendente" ? h("div", { class: "toolbar" },
+        h("button", { class: "btn primary sm", onclick: () => decide(r, true) }, "Aprovar"),
+        h("button", { class: "btn danger sm", onclick: () => decide(r, false) }, "Recusar")) : null) },
+    ], rows, st.status === "pendente" ? "Nenhum pedido aguardando análise." : "Nenhum pedido com esses filtros.",
+    { onRow: (r) => jobDetail(r.job_id).catch((err) => toast(err.message, true)) }));
+  });
+}
+
+/* ---------- grupos ---------- */
+async function viewGroups() {
+  const groups = await api("/api/v1/groups");
+  const manage = can("gerir_grupos");
+  const editor = (g) => openModal(g ? `Editar ${g.name}` : "Novo grupo", [
+    { name: "name", label: "Nome do grupo", value: g?.name, required: true, max: 128, placeholder: "Ex.: Enfermagem, Diretoria, Estagiários" },
+    { name: "description", label: "Descrição", value: g?.description, max: 255 },
+    { name: "monthly_page_quota", label: "Cota mensal do grupo (páginas)", type: "number", min: 0, step: 1, value: g?.monthly_page_quota, hint: "Soma das impressões dos membros. Vazio = sem cota" },
+  ], { onSubmit: async (v) => {
+    await api(g ? `/api/v1/groups/${g.id}` : "/api/v1/groups", { method: g ? "PATCH" : "POST", body: v });
+    toast("Grupo salvo."); render();
+  } });
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Nome ou descrição", wide: true },
+    { key: "quota", label: "Cota", type: "select", options: [["", "Com ou sem cota"], ["with", "Com cota"], ["without", "Sem cota"]] },
+  ];
+  return withFilters(defs, fs("grupos"), (st) => {
+    const rows = groups.filter((g) => has(`${g.name} ${g.description}`, st.q) && (!st.quota || (st.quota === "with") === (g.monthly_page_quota != null)));
+    return card(`Grupos (${int(rows.length)})`, manage ? h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo grupo") : null,
+      h("p", { class: "muted small" }, "Grupos juntam pessoas de setores diferentes (ex.: plantonistas, residentes) para relatórios, filtros e cotas próprias. Clique num grupo para ver e editar os membros."),
+      table([
+        { t: "Grupo", v: (g) => h("div", {}, h("strong", {}, g.name), g.description ? h("div", { class: "muted small" }, g.description) : null) },
+        { t: "Membros", r: true, v: (g) => int(g.members) },
+        { t: "Uso no mês", v: (g) => usageCell(g.month_pages, g.monthly_page_quota) },
+        { t: "", cls: "actions", v: (g) => h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", onclick: () => goJobs({ group_id: String(g.id) }) }, "Impressões"),
+          manage ? h("button", { class: "btn sm", onclick: () => editor(g) }, "Editar") : null,
+          manage ? h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir grupo", `Excluir "${g.name}"? Os usuários continuam cadastrados.`, "Excluir",
+            async () => { await api(`/api/v1/groups/${g.id}`, { method: "DELETE" }); toast("Grupo excluído."); render(); }, true) }, "Excluir") : null) },
+      ], rows, "Nenhum grupo. Crie um para agrupar usuários de setores diferentes.", { onRow: (g) => groupMembers(g, manage) }));
+  });
+}
+
+async function groupMembers(g, manage) {
+  const dlg = h("dialog", { class: "modal wide" });
+  const list = h("div");
+  const filter = h("input", { type: "search", placeholder: "Filtrar membros", "aria-label": "Filtrar membros", autocomplete: "off" });
+  let members = [];
+  const paint = () => list.replaceChildren(table([
+    { t: "Usuário", v: (u) => h("div", {}, h("strong", {}, u.display_name || u.username), h("div", { class: "muted small" }, u.username, !u.active ? pill("neutral", "Inativo") : null)) },
+    { t: "", cls: "actions", v: (u) => (manage ? h("button", { class: "btn danger sm", onclick: async () => {
+      await api(`/api/v1/groups/${g.id}/members/${u.id}`, { method: "DELETE" }); load(); } }, "Remover") : null) },
+  ], members.filter((u) => has(`${u.username} ${u.display_name}`, filter.value)), "Nenhum membro."));
+  const load = async () => { members = await api(`/api/v1/groups/${g.id}/members`); paint(); };
+  filter.addEventListener("input", paint);
+  const area = h("textarea", { rows: 3, placeholder: "Logins separados por vírgula, espaço ou linha. Ex.: maria.souza, joao.silva" });
+  const add = manage ? h("form", { class: "add-members", onsubmit: async (e) => {
+    e.preventDefault();
+    const usernames = area.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+    if (!usernames.length) return;
+    try {
+      const r = await api(`/api/v1/groups/${g.id}/members`, { method: "POST", body: { usernames } });
+      toast(`${r.added} adicionado(s).${r.not_found.length ? ` Não encontrados: ${r.not_found.join(", ")}` : ""}`, r.not_found.length > 0);
+      area.value = ""; load();
+    } catch (err) { toast(err.message, true); }
+  } }, h("label", {}, "Adicionar membros", area), h("button", { class: "btn primary sm" }, "Adicionar"),
+  h("p", { class: "muted small" }, "Para adicionar muitos de uma vez, use também Usuários › selecionar › \"Adicionar a um grupo\".")) : null;
+  dlg.append(h("div", { class: "modal-body" }, h("h2", {}, `Membros de ${g.name}`), add, filter, list,
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
+  dlg.addEventListener("close", () => { dlg.remove(); if (state.view === "grupos") render(); });
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.append(dlg);
+  await load();
+  dlg.showModal();
+}
+
+/* ---------- relatórios agendados ---------- */
+const SCHEDULE_KINDS = [...REPORT_KINDS, ["jobs", "Extrato de impressões"], ["quotas", "Cotas do mês"], ["audit", "Auditoria"]];
+const FREQS = [["daily", "Diário (dia anterior)"], ["weekly", "Semanal (semana anterior, seg a dom)"], ["monthly", "Mensal (mês anterior)"]];
+async function viewSchedules() {
+  const [list, lk] = await Promise.all([api("/api/v1/schedules"), lookups()]);
+  const editor = (r) => {
+    const f = r?.filters || {};
+    const kinds = SCHEDULE_KINDS.filter(([k]) => k !== "audit" || can("ver_auditoria"));
+    openModal(r ? `Editar ${r.name}` : "Novo relatório agendado", [
+      { name: "name", label: "Nome", value: r?.name, required: true, max: 128, placeholder: "Ex.: Consumo mensal por setor" },
+      ...(r ? [] : [{ name: "kind", label: "Relatório", type: "select", value: "department", options: kinds }]),
+      { name: "frequency", label: "Frequência", type: "select", value: r?.frequency || "monthly", options: FREQS },
+      { name: "fmt", label: "Formato", type: "select", value: r?.fmt || "pdf", options: [["pdf", "PDF"], ["xlsx", "Excel (.xlsx)"]] },
+      { name: "recipients", label: "Destinatários", value: r?.recipients.join(", "), required: true, max: 2000, placeholder: "gestor@empresa.com.br, financeiro@empresa.com.br", hint: "Separe por vírgula" },
+      { name: "department_id", label: "Filtrar setor (opcional)", type: "select", value: f.department_id, options: opt("Todos os setores", lk.departments.map((d) => [d.id, d.name])) },
+      ...(lk.groups.length ? [{ name: "group_id", label: "Filtrar grupo (opcional)", type: "select", value: f.group_id, options: opt("Todos os grupos", lk.groups.map((g) => [g.id, g.name])) }] : []),
+      { name: "printer_id", label: "Filtrar impressora (opcional)", type: "select", value: f.printer_id, options: opt("Todas as impressoras", lk.printers.map((p) => [p.id, p.name])) },
+      { name: "color", label: "Cor", type: "select", value: f.color, options: [["", "PB e cor"], ["false", "Somente PB"], ["true", "Somente cor"]] },
+      { name: "active", label: "Ativo", type: "checkbox", value: r ? r.active : true },
+    ], { intro: "O envio acontece a partir das 7h, depois que o período termina. Os filtros valem para os relatórios de consumo e para o extrato.",
+      onSubmit: async (v) => {
+        const body = { name: v.name, frequency: v.frequency, fmt: v.fmt, active: v.active,
+          recipients: (v.recipients || "").split(/[\s,;]+/).filter(Boolean),
+          filters: clean({ department_id: v.department_id, group_id: v.group_id, printer_id: v.printer_id, color: v.color }) };
+        if (!r) body.kind = v.kind;
+        await api(r ? `/api/v1/schedules/${r.id}` : "/api/v1/schedules", { method: r ? "PATCH" : "POST", body });
+        toast("Agendamento salvo."); render();
+      } });
+  };
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Nome ou destinatário", wide: true },
+    { key: "kind", label: "Relatório", type: "select", options: opt("Todos", SCHEDULE_KINDS) },
+    { key: "frequency", label: "Frequência", type: "select", options: opt("Todas", FREQS.map(([k, l]) => [k, l.split(" ")[0]])) },
+    { key: "active", label: "Situação", type: "select", options: [["", "Ativos e pausados"], ["true", "Ativos"], ["false", "Pausados"]] },
+  ];
+  const fmtD = (x) => x.split("-").reverse().join("/");
+  return withFilters(defs, fs("agendados"), (st) => {
+    const rows = list.filter((r) => has(`${r.name} ${r.recipients.join(" ")}`, st.q) && (!st.kind || r.kind === st.kind)
+      && (!st.frequency || r.frequency === st.frequency) && (!st.active || String(r.active) === st.active));
+    return card(`Agendamentos (${int(rows.length)})`, h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo agendamento"),
+      h("p", { class: "muted small" }, "Relatórios enviados por e-mail com o arquivo em anexo. Precisa do SMTP configurado (o mesmo dos alertas)."),
+      table([
+        { t: "Agendamento", v: (r) => h("div", {}, h("strong", {}, r.name), h("div", { class: "muted small" }, `${r.kind_label} · ${r.frequency_label} · ${r.fmt.toUpperCase()}`)) },
+        { t: "Destinatários", cls: "doc", v: (r) => r.recipients.join(", ") },
+        { t: "Último envio", v: (r) => h("div", {}, r.last_status || "Aguardando o primeiro período",
+          h("div", { class: "muted small" }, `Próximo período: ${fmtD(r.next_period.start)} a ${fmtD(r.next_period.end)}`)) },
+        { t: "Situação", v: (r) => (r.active ? pill("ok", "Ativo") : pill("neutral", "Pausado")) },
+        { t: "", cls: "actions", v: (r) => h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", onclick: () => download(`/api/v1/schedules/${r.id}/preview`) }, "Baixar prévia"),
+          h("button", { class: "btn sm", onclick: async (e) => {
+            e.target.disabled = true;
+            try { const x = await api(`/api/v1/schedules/${r.id}/send`, { method: "POST" }); toast(x.status, x.status.startsWith("Falha")); render(); }
+            catch (err) { toast(err.message, true); e.target.disabled = false; }
+          } }, "Enviar agora"),
+          h("button", { class: "btn sm", onclick: () => editor(r) }, "Editar"),
+          h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir agendamento", `Excluir "${r.name}"?`, "Excluir",
+            async () => { await api(`/api/v1/schedules/${r.id}`, { method: "DELETE" }); toast("Agendamento excluído."); render(); }, true) }, "Excluir")) },
+      ], rows, "Nenhum relatório agendado."));
   });
 }
 

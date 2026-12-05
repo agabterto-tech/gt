@@ -198,6 +198,11 @@ AUDIT_LABELS = {
     "usuario_criado": "Usuário criado", "usuario_alterado": "Usuário alterado", "usuario_excluido": "Usuário excluído",
     "usuarios_em_lote": "Ação em lote em usuários", "usuarios_importados": "Importação de usuários",
     "relatorio_exportado": "Relatório exportado",
+    "grupo_criado": "Grupo criado", "grupo_alterado": "Grupo alterado", "grupo_excluido": "Grupo excluído",
+    "grupo_membros": "Membros de grupo alterados", "reembolso_pedido": "Reembolso pedido",
+    "reembolso_aprovado": "Reembolso aprovado", "reembolso_recusado": "Reembolso recusado",
+    "agendamento_criado": "Relatório agendado criado", "agendamento_alterado": "Relatório agendado alterado",
+    "agendamento_excluido": "Relatório agendado excluído", "agendamento_enviado": "Relatório agendado enviado",
 }
 
 

@@ -402,3 +402,14 @@ a.sline:hover strong { color: var(--verde); }
 .pstat .dot { width: 9px; height: 9px; border-radius: 50%; background: #c9d4d1; display: inline-block; }
 .pstat .dot.on { background: var(--verde); box-shadow: 0 0 0 3px var(--verde-suave); }
 .pstat .dot.bad { background: #d6103f; box-shadow: 0 0 0 3px #fde3ea; }
+
+/* ---------- portal, grupos e agendamentos ---------- */
+.me-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.me-head h2 { margin: 2px 0 4px; font-size: 1.35rem; }
+.me-head .eyebrow { margin: 0; }
+.kpi .bar { margin-top: 6px; }
+.add-members { display: grid; gap: 8px; margin-bottom: 14px; }
+.add-members label { display: grid; gap: 6px; font-weight: 600; }
+.add-members textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--linha); border-radius: 8px; resize: vertical; }
+.add-members .btn { justify-self: start; }
+dialog.modal input[type="search"] { width: 100%; margin-bottom: 8px; }
