@@ -1083,14 +1083,7 @@ async function viewAlerts() {
     : a.warning ? h("div", { class: "banner atencao" }, h("strong", {}, `${a.warning} alerta(s) de atenção.`))
     : h("div", { class: "banner ok" }, h("strong", {}, "Tudo certo."), " Nenhum alerta ativo no momento.");
   const openA = (x) => alertDetail(x, reload);
-  return [
-    h("div", { class: "grid kpis" },
-      kpi("Críticos", int(a.critical), h("span", { class: "delta flat" }, "precisam de ação imediata")),
-      kpi("Atenção", int(a.warning), h("span", { class: "delta flat" }, "programar tratamento")),
-      kpi("Reconhecidos", int(a.acknowledged || 0), h("span", { class: "delta flat" }, "alguém já está tratando")),
-      kpi("Resolvidos em 7 dias", int(a.resolved_7d || 0), h("span", { class: "delta flat" }, "ocorrências encerradas"))),
-    banner,
-    h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity} clickable${x.acknowledged_at ? " acked" : ""}`, tabindex: "0", role: "button",
+  const alertCard = (x) => h("article", { class: `alert-card ${x.severity} clickable${x.acknowledged_at ? " acked" : ""}`, tabindex: "0", role: "button",
       title: "Ver detalhes", onclick: () => openA(x), onkeydown: (e) => { if (e.key === "Enter") openA(x); } },
       h("div", { class: "alert-tag" }, SEV[x.severity]),
       h("div", { class: "alert-body" },
@@ -1099,8 +1092,37 @@ async function viewAlerts() {
         h("strong", {}, x.title), x.detail ? h("p", {}, x.detail) : null,
         x.action ? h("p", { class: "alert-action" }, h("b", {}, "O que fazer: "), x.action) : null,
         x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 5).map((l) => h("li", {}, l)), x.lines.length > 5 ? h("li", { class: "muted" }, `e mais ${x.lines.length - 5}…`) : null) : null),
-      h("span", { class: "alert-go", "aria-hidden": "true" }, "›")))),
+      h("span", { class: "alert-go", "aria-hidden": "true" }, "›"));
+  const shown = 10;
+  const active = recipients.filter((r) => r.active).length;
+  const goMail = () => document.getElementById("alertas-email")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const mailBar = h("div", { class: `mail-bar ${a.smtp_configured && active ? "ok" : "pending"}` },
+    h("div", {},
+      h("strong", {}, "Envio por e-mail: "),
+      a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
+      active ? pill("sev-ok", `${active} destinatário(s) ativo(s)`) : pill("sev-atencao", "nenhum destinatário"),
+      h("div", { class: "muted small" }, !a.smtp_configured ? "Os alertas aparecem só aqui no painel até o SMTP ser configurado no .env."
+        : !active ? "Cadastre quem deve receber os alertas." : `Servidor ${a.smtp_host}. Verificação a cada poucos minutos; repetição a cada 24 h até resolver ou reconhecer.`)),
+    h("div", { class: "toolbar" },
+      can("gerir_alertas") ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null,
+      can("gerir_alertas") && a.smtp_configured ? h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "E-mail de teste") : null,
+      h("button", { class: "btn sm", onclick: goMail }, "Ver configuração")));
+  return [
+    h("div", { class: "grid kpis" },
+      kpi("Críticos", int(a.critical), h("span", { class: "delta flat" }, "precisam de ação imediata")),
+      kpi("Atenção", int(a.warning), h("span", { class: "delta flat" }, "programar tratamento")),
+      kpi("Reconhecidos", int(a.acknowledged || 0), h("span", { class: "delta flat" }, "alguém já está tratando")),
+      kpi("Resolvidos em 7 dias", int(a.resolved_7d || 0), h("span", { class: "delta flat" }, "ocorrências encerradas"))),
+    mailBar,
+    banner,
+    h("div", { class: "alert-list" }, ...alerts.slice(0, shown).map(alertCard)),
+    alerts.length > shown ? h("div", { class: "toolbar center" }, h("button", { class: "btn", onclick: (e) => {
+      const list = e.target.closest(".toolbar").previousElementSibling;
+      alerts.slice(shown).forEach((x) => list.append(alertCard(x)));
+      e.target.closest(".toolbar").remove();
+    } }, `Mostrar todos os ${alerts.length} alertas`)) : null,
     historyCard,
+    h("div", { id: "alertas-email" }),
     card("E-mail de alertas", can("gerir_alertas") ? h("div", { class: "toolbar" },
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
