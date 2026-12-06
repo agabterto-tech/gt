@@ -6,6 +6,7 @@ from email.message import EmailMessage
 from html import escape
 
 from app.config import Settings
+from app.services import smtp
 
 # Severidades: cor principal, fundo suave e rótulo (paleta institucional Unimed)
 SEVERITY = {
@@ -30,30 +31,35 @@ class Alert:
 
 
 def smtp_configured(settings: Settings) -> bool:
-    return bool(settings.smtp_host)
+    return smtp.effective(settings) is not None
 
 
 def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
-              attachments: list[tuple[str, bytes, str]] | None = None) -> None:
-    """Envia e-mail; `attachments` = [(nome do arquivo, conteúdo, mime "tipo/subtipo")]."""
+              attachments: list[tuple[str, bytes, str]] | None = None, cfg: smtp.SmtpConfig | None = None) -> None:
+    """Envia e-mail; `attachments` = [(nome do arquivo, conteúdo, mime "tipo/subtipo")].
+
+    `cfg` permite testar uma configuração antes de salvar; sem ele usa a efetiva (painel ou .env).
+    """
+    cfg = cfg or smtp.effective(settings)
+    if cfg is None:
+        raise RuntimeError("SMTP não configurado")
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, to, subject
+    msg["From"], msg["To"], msg["Subject"] = cfg.from_addr, to, subject
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
     for filename, content, mime in attachments or []:
         maintype, subtype = mime.split(";")[0].split("/", 1)
         msg.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
     context = ssl.create_default_context()
-    if settings.smtp_security == "ssl":
-        client = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20, context=context)
+    if cfg.security == "ssl":
+        client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=20, context=context)
     else:
-        client = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20)
+        client = smtplib.SMTP(cfg.host, cfg.port, timeout=20)
     with client:
-        if settings.smtp_security == "starttls":
+        if cfg.security == "starttls":
             client.starttls(context=context)
-        if settings.smtp_user:
-            password = settings.smtp_password.get_secret_value() if settings.smtp_password else ""
-            client.login(settings.smtp_user, password)
+        if cfg.username:
+            client.login(cfg.username, cfg.password or "")
         client.send_message(msg)
 
 

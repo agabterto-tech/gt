@@ -471,3 +471,15 @@ dialog.sheet .modal-body { gap: 14px; }
 .mail-bar.pending { border-left-color: var(--laranja); }
 .mail-bar .muted.small { margin-top: 4px; }
 .toolbar.center { justify-content: center; margin: 4px 0 20px; }
+
+/* formulário do SMTP */
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.form-grid > label { min-width: 0; }
+.form-ok { color: var(--verde-escuro); font-weight: 600; margin: 0; font-size: 13px; }
+.form-ok:empty { display: none; }
+.test-row { display: flex; gap: 10px; align-items: flex-end; padding: 12px; border-radius: 12px; background: var(--verde-suave); }
+.test-row > label { flex: 1; min-width: 0; margin: 0; }
+@media (max-width: 560px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .test-row { flex-direction: column; align-items: stretch; }
+}
