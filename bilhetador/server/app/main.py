@@ -36,14 +36,22 @@ def _alert_job() -> None:
         log.info("Relatórios agendados enviados: %s", sent)
 
 
-async def _alert_loop(interval_s: int) -> None:
+async def _alert_loop() -> None:
+    """Acorda a cada minuto e roda a verificação quando passa o intervalo configurado (painel ou .env)."""
+    from app.services import alert_config
+
     await asyncio.sleep(60)  # deixa a aplicação estabilizar antes da 1ª verificação
+    last = None
     while True:
         try:
-            await asyncio.to_thread(_alert_job)
+            interval = max(alert_config.current().interval_minutes, 1) * 60
+            now = asyncio.get_running_loop().time()
+            if last is None or now - last >= interval - 5:
+                last = now
+                await asyncio.to_thread(_alert_job)
         except Exception:  # noqa: BLE001 - o agendador nunca deve morrer
             log.exception("Falha na verificação de alertas")
-        await asyncio.sleep(interval_s)
+        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -52,7 +60,7 @@ async def lifespan(_: FastAPI):
     settings = get_settings()
     task = None
     if settings.alerts_enabled:
-        task = asyncio.create_task(_alert_loop(max(settings.alerts_interval_minutes, 1) * 60))
+        task = asyncio.create_task(_alert_loop())
     yield
     if task:
         task.cancel()

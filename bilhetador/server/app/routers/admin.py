@@ -212,6 +212,7 @@ AUDIT_LABELS = {
     "impressao_cancelada": "Impressão retida cancelada", "identidade_alterada": "Identidade dos relatórios alterada",
     "alerta_reconhecido": "Alerta reconhecido",
     "smtp_alterado": "Servidor de e-mail alterado",
+    "regras_alerta_alteradas": "Regras de alerta alteradas",
     "smtp_removido": "Servidor de e-mail removido",
     "smtp_testado": "Teste do servidor de e-mail",
 }

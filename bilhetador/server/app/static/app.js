@@ -1025,6 +1025,104 @@ async function viewSupplies() {
   return withFilters(defs, fs("insumos"), build);
 }
 
+/* ---------- destinatários de alertas: assuntos, gravidade e horário ---------- */
+const WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
+function scheduleText(r) {
+  const d = [...(r.days || [])].sort((a, b) => a - b);
+  const key = d.join(",");
+  const days = key === "0,1,2,3,4,5,6" ? "Todos os dias" : key === "0,1,2,3,4" ? "Seg a Sex" : key === "5,6" ? "Fim de semana" : d.map((x) => WEEKDAYS[x]).join(", ");
+  const allDay = (r.hour_start === 0 && r.hour_end === 24) || r.hour_start === r.hour_end;
+  const hours = allDay ? "24 h" : `${r.hour_start}h às ${r.hour_end === 24 ? "24" : r.hour_end}h`;
+  const sev = r.min_severity === "critico" ? "só críticos" : "atenção e críticos";
+  const out = `${days}, ${hours} · ${sev}`;
+  const limited = !allDay || key !== "0,1,2,3,4,5,6";
+  return limited && r.critical_anytime ? `${out} · crítico a qualquer hora` : out;
+}
+function recipientDialog(r, onDone) {
+  const isNew = !r;
+  const err = h("p", { class: "form-error", role: "alert" });
+  const field = (label, input, hint) => h("label", {}, label, input, hint ? h("small", { class: "hint" }, hint) : null);
+  const check = (label, checked, hint) => {
+    const input = h("input", { type: "checkbox", checked });
+    return [input, h("label", { class: "check" }, input, h("span", {}, label, hint ? h("small", { class: "hint" }, hint) : null))];
+  };
+  const mode = h("select", {}, h("option", { value: "one" }, "Um e-mail"), h("option", { value: "many" }, "Vários e-mails de uma vez"));
+  const email = h("input", { type: "email", value: r?.email || "", maxlength: 255, disabled: !isNew, placeholder: "nome@unimedsaocarlos.com.br" });
+  const emails = h("textarea", { rows: 4, maxlength: 8000, placeholder: "Um por linha, ou separados por vírgula ou ponto e vírgula" });
+  const name = h("input", { value: r?.name || "", maxlength: 128, placeholder: "Equipe TI, Almoxarifado, Plantão..." });
+  const oneBox = h("div", { class: "form-grid" }, field("E-mail", email), field("Nome / equipe", name));
+  const manyBox = h("div", { hidden: true }, field("E-mails", emails, "Os já cadastrados são ignorados. Todos recebem as mesmas opções abaixo."));
+  mode.onchange = () => { oneBox.hidden = mode.value === "many"; manyBox.hidden = mode.value !== "many"; };
+  const topics = TOPICS.map(([k, l]) => [k, ...check(l, r ? r.topics.includes(k) : true)]);
+  const sev = h("select", {}, h("option", { value: "atencao", selected: r?.min_severity !== "critico" }, "Atenção e críticos"),
+    h("option", { value: "critico", selected: r?.min_severity === "critico" }, "Somente críticos"));
+  const days = new Set(r?.days ?? [0, 1, 2, 3, 4, 5, 6]);
+  const dayBtns = WEEKDAYS.map((label, i) => {
+    const b = h("button", { type: "button", class: `daychip${days.has(i) ? " on" : ""}`, "aria-pressed": String(days.has(i)) }, label);
+    b.onclick = () => { days.has(i) ? days.delete(i) : days.add(i); b.classList.toggle("on", days.has(i)); b.setAttribute("aria-pressed", String(days.has(i))); };
+    return b;
+  });
+  const setDays = (list) => { days.clear(); list.forEach((d) => days.add(d)); dayBtns.forEach((b, i) => { b.classList.toggle("on", days.has(i)); b.setAttribute("aria-pressed", String(days.has(i))); }); };
+  const hourOpts = (sel, from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((x) => h("option", { value: x, selected: x === sel }, `${String(x).padStart(2, "0")}:00`));
+  const hStart = h("select", {}, hourOpts(r?.hour_start ?? 0, 0, 23));
+  const hEnd = h("select", {}, hourOpts(r?.hour_end ?? 24, 1, 24));
+  const presets = h("div", { class: "toolbar" },
+    h("button", { type: "button", class: "btn sm", onclick: () => { setDays([0, 1, 2, 3, 4, 5, 6]); hStart.value = 0; hEnd.value = 24; } }, "24 h todos os dias"),
+    h("button", { type: "button", class: "btn sm", onclick: () => { setDays([0, 1, 2, 3, 4]); hStart.value = 7; hEnd.value = 19; } }, "Horário comercial"),
+    h("button", { type: "button", class: "btn sm", onclick: () => { setDays([0, 1, 2, 3, 4, 5, 6]); hStart.value = 19; hEnd.value = 7; } }, "Plantão noturno"));
+  const [critAny, critAnyRow] = check("Alertas críticos chegam a qualquer hora", r ? r.critical_anytime : true, "Fora do horário, só o que for crítico é enviado; o resto espera o próximo horário.");
+  const [active, activeRow] = check("Recebe e-mails", r ? r.active : true);
+  const dlg = h("dialog", { class: "modal" });
+  const save = async (e) => {
+    e.preventDefault(); err.textContent = "";
+    const body = { topics: topics.filter((t) => t[1].checked).map((t) => t[0]), min_severity: sev.value, days: [...days].sort(),
+      hour_start: Number(hStart.value), hour_end: Number(hEnd.value), critical_anytime: critAny.checked, active: active.checked };
+    if (!body.topics.length) { err.textContent = "Marque ao menos um assunto."; return; }
+    if (!body.days.length) { err.textContent = "Escolha ao menos um dia."; return; }
+    const btn = form.querySelector("button.primary"); btn.disabled = true;
+    try {
+      if (isNew && mode.value === "many") {
+        const res = await api("/api/v1/alerts/recipients/bulk", { method: "POST", body: { ...body, emails: emails.value } });
+        toast(`${res.created.length} destinatário(s) cadastrado(s)${res.skipped.length ? `, ${res.skipped.length} já existia(m)` : ""}.`);
+      } else if (isNew) {
+        await api("/api/v1/alerts/recipients", { method: "POST", body: { ...body, email: email.value.trim(), name: name.value.trim() || null } });
+        toast("Destinatário salvo.");
+      } else {
+        await api(`/api/v1/alerts/recipients/${r.id}`, { method: "PATCH", body: { ...body, name: name.value.trim() || null } });
+        toast("Destinatário salvo.");
+      }
+      dlg.close(); onDone?.();
+    } catch (er) { err.textContent = er.message; btn.disabled = false; }
+  };
+  const form = h("form", { class: "modal-body", onsubmit: save },
+    h("h2", {}, isNew ? "Novo destinatário" : `Editar ${r.email}`),
+    isNew ? field("Cadastrar", mode) : null, oneBox, manyBox,
+    h("fieldset", { class: "fs" }, h("legend", {}, "Assuntos"), h("div", { class: "check-grid" }, ...topics.map((t) => t[2]))),
+    h("fieldset", { class: "fs" }, h("legend", {}, "Quando recebe"),
+      field("Gravidade mínima", sev),
+      h("div", { class: "days", role: "group", "aria-label": "Dias da semana" }, ...dayBtns),
+      h("div", { class: "form-grid" }, field("Das", hStart), field("Até", hEnd, "Se o início for maior que o fim, vira a noite (ex.: 19h às 7h).")),
+      presets, critAnyRow),
+    activeRow, err,
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancelar"),
+      h("button", { class: "btn primary" }, "Salvar")));
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  (isNew ? email : name).focus();
+}
+async function alertRulesEditor(onDone) {
+  const c = await api("/api/v1/alerts/config");
+  openModal("Regras de envio dos alertas", [
+    { name: "interval_minutes", label: "Verificar a cada (minutos)", type: "number", min: 1, value: c.interval_minutes, required: true, hint: "De quanto em quanto tempo o sistema procura problemas novos." },
+    { name: "reminder_hours", label: "Repetir o aviso a cada (horas)", type: "number", min: 1, value: c.reminder_hours, required: true, hint: "Enquanto o problema continuar e ninguém reconhecer. Agravamento avisa na hora." },
+    { name: "supply_warn_pct", label: "Toner em atenção abaixo de (%)", type: "number", min: 1, value: c.supply_warn_pct, required: true },
+    { name: "supply_crit_pct", label: "Toner crítico abaixo de (%)", type: "number", min: 0, value: c.supply_crit_pct, required: true },
+  ], { intro: c.source === "env" ? "Hoje valem os valores do .env. Ao salvar, passam a valer estes." : null,
+    onSubmit: async (v) => { await api("/api/v1/alerts/config", { method: "PUT", body: v }); toast("Regras salvas."); onDone?.(); } });
+}
+
 /* ---------- servidor de e-mail (SMTP) pelo painel ---------- */
 const SMTP_PRESETS = {
   gmail: { label: "Gmail / Google Workspace", host: "smtp.gmail.com", port: 587, security: "starttls", hint: "Use uma senha de app (Conta Google > Segurança > Senhas de app). A senha normal é recusada." },
@@ -1111,18 +1209,7 @@ async function smtpEditor(onDone) {
 async function viewAlerts() {
   const [a, recipients] = await Promise.all([api("/api/v1/alerts"), api("/api/v1/alerts/recipients")]);
   const reload = () => render();
-  const recipientEditor = (r) => openModal(r ? `Editar ${r.email}` : "Novo destinatário", [
-    { name: "email", label: "E-mail", type: "email", value: r?.email, required: true, max: 255, disabled: !!r },
-    { name: "name", label: "Nome", value: r?.name, max: 128 },
-    ...TOPICS.map(([k, l]) => ({ name: `t_${k}`, label: l, type: "checkbox", value: r ? r.topics.includes(k) : true })),
-    { name: "active", label: "Recebe e-mails", type: "checkbox", value: r ? r.active : true },
-  ], { onSubmit: async (v) => {
-    const topics = TOPICS.map(([k]) => k).filter((k) => v[`t_${k}`]);
-    const body = { name: v.name, topics, active: v.active };
-    if (!r) body.email = v.email;
-    await api(r ? `/api/v1/alerts/recipients/${r.id}` : "/api/v1/alerts/recipients", { method: r ? "PATCH" : "POST", body });
-    toast("Destinatário salvo."); reload();
-  } });
+  const recipientEditor = (r) => recipientDialog(r, reload);
   const act = async (path, okMsg, body) => {
     try { const r = await api(path, { method: "POST", body }); toast(okMsg(r)); reload(); } catch (err) { toast(err.message, true); }
   };
@@ -1185,7 +1272,7 @@ async function viewAlerts() {
       a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
       active ? pill("sev-ok", `${active} destinatário(s) ativo(s)`) : pill("sev-atencao", "nenhum destinatário"),
       h("div", { class: "muted small" }, !a.smtp_configured ? "Os alertas aparecem só aqui no painel até o servidor de e-mail ser configurado."
-        : !active ? "Cadastre quem deve receber os alertas." : `Servidor ${a.smtp_host}. Verificação a cada poucos minutos; repetição a cada 24 h até resolver ou reconhecer.`)),
+        : !active ? "Cadastre quem deve receber os alertas." : `Servidor ${a.smtp_host}. Verifica a cada ${a.rules.interval_minutes} min; repete a cada ${a.rules.reminder_hours} h até resolver ou reconhecer.`)),
     h("div", { class: "toolbar" },
       can("gerir_acessos") ? h("button", { class: `btn sm${a.smtp_configured ? "" : " primary"}`, onclick: () => smtpEditor(reload) }, a.smtp_configured ? "Configurar SMTP" : "Configurar e-mail (SMTP)") : null,
       can("gerir_alertas") ? h("button", { class: `btn sm${a.smtp_configured ? " primary" : ""}`, onclick: () => recipientEditor(null) }, "Novo destinatário") : null,
@@ -1209,14 +1296,17 @@ async function viewAlerts() {
     h("div", { id: "alertas-email" }),
     card("E-mail de alertas", can("gerir_alertas") ? h("div", { class: "toolbar" },
       can("gerir_acessos") ? h("button", { class: "btn sm", onclick: () => smtpEditor(reload) }, "Configurar SMTP") : null,
+      h("button", { class: "btn sm", onclick: () => alertRulesEditor(reload) }, "Regras de envio"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
     h("p", {}, a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
       h("span", { class: "muted small" }, a.smtp_configured ? `Servidor ${a.smtp_host} (${a.smtp_source === "painel" ? "configurado pelo painel" : "definido no .env"}). ` : "Clique em Configurar SMTP para informar o servidor de e-mail. ",
-        `Limites de toner: atenção ≤ ${a.thresholds.warn}%, crítico ≤ ${a.thresholds.crit}%.`))),
+        `Verifica a cada ${a.rules.interval_minutes} min e repete a cada ${a.rules.reminder_hours} h. Toner: atenção ≤ ${a.thresholds.warn}%, crítico ≤ ${a.thresholds.crit}%.`))),
     card("Destinatários", can("gerir_alertas") ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null, table([
       { t: "E-mail", v: (r) => h("div", {}, h("strong", {}, r.email), h("div", { class: "muted small" }, r.name || "")) },
-      { t: "Assuntos", v: (r) => r.topics.map((k) => TOPICS.find((t) => t[0] === k)?.[1] || k).join(", ") || "—" },
+      { t: "Assuntos", v: (r) => h("span", { class: "wrap-cell" }, r.topics.length === TOPICS.length ? "Todos os assuntos"
+        : r.topics.map((k) => TOPICS.find((t) => t[0] === k)?.[1] || k).join(", ") || "—") },
+      { t: "Quando recebe", v: (r) => h("span", { class: "wrap-cell small" }, scheduleText(r)) },
       { t: "Situação", v: (r) => pill(r.active ? "sev-ok" : "sev-desconhecido", r.active ? "Ativo" : "Pausado") },
       { t: "", cls: "actions", v: (r) => (can("gerir_alertas") ? h("div", { class: "toolbar" },
         h("button", { class: "btn sm", onclick: () => recipientEditor(r) }, "Editar"),

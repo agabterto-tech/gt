@@ -483,3 +483,16 @@ dialog.sheet .modal-body { gap: 14px; }
   .form-grid { grid-template-columns: 1fr; }
   .test-row { flex-direction: column; align-items: stretch; }
 }
+
+/* destinatários: dias e horário */
+.fs { border: 1px solid var(--linha); border-radius: 12px; padding: 12px 14px; margin: 0; display: grid; gap: 10px; min-width: 0; }
+.fs legend { font-weight: 700; color: var(--tinta); padding: 0 6px; }
+.check-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+.check-grid label.check { font-weight: 500; }
+.days { display: flex; gap: 6px; flex-wrap: wrap; }
+.daychip { border: 1px solid var(--linha); background: var(--superficie); color: var(--texto); border-radius: 999px;
+  padding: 7px 12px; font: inherit; font-weight: 600; cursor: pointer; min-width: 52px; }
+.daychip.on { background: var(--verde); border-color: var(--verde); color: #fff; }
+.daychip:focus-visible { outline: 2px solid var(--verde-escuro); outline-offset: 2px; }
+@media (max-width: 560px) { .check-grid { grid-template-columns: 1fr; } }
+.wrap-cell { display: block; white-space: normal; min-width: 160px; max-width: 340px; }

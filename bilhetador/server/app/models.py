@@ -227,6 +227,37 @@ class AlertRecipient(Base):
     name: Mapped[str | None] = mapped_column(String(128))
     topics: Mapped[str] = mapped_column(String(128), default="insumos,estoque,cotas,servidores,impressoras")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Quando recebe: gravidade mínima, dias (0=segunda ... 6=domingo) e faixa de horário local [início, fim)
+    min_severity: Mapped[str] = mapped_column(String(10), default="atencao", server_default="atencao")
+    days: Mapped[str] = mapped_column(String(20), default="0,1,2,3,4,5,6", server_default="0,1,2,3,4,5,6")
+    hour_start: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    hour_end: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
+    critical_anytime: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+
+
+class AlertDelivery(Base):
+    """Último envio de cada alerta para cada destinatário (respeita o horário de cada um)."""
+
+    __tablename__ = "alert_delivery"
+
+    key: Mapped[str] = mapped_column(String(190), primary_key=True)
+    recipient_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    severity: Mapped[str] = mapped_column(String(16))
+    last_sent: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AlertConfig(Base):
+    """Regras gerais de envio configuradas pelo painel (linha única, id=1). Sem linha, vale o .env."""
+
+    __tablename__ = "alert_config"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    interval_minutes: Mapped[int] = mapped_column(Integer)
+    reminder_hours: Mapped[int] = mapped_column(Integer)
+    supply_warn_pct: Mapped[int] = mapped_column(Integer)
+    supply_crit_pct: Mapped[int] = mapped_column(Integer)
+    updated_by: Mapped[str | None] = mapped_column(String(128))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AlertState(Base):

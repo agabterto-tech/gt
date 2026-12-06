@@ -6,11 +6,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.db import get_db
 from app.models import AlertIncident, Printer, PrinterSupply, PrintJob, PrintServer, SupplyItem, SupplyMovement, SupplyReading
 from app.schemas import MovementIn, SupplyItemIn, SupplyItemOut, SupplyItemUpdate
 from app.security import Principal, audit, current_principal, require
+from app.services import alert_config
 from app.services.exporter import Col, export
 from app.services.periods import today_local, tz
 
@@ -20,8 +20,8 @@ router = APIRouter(prefix="/api/v1/supplies", tags=["insumos"])
 def supply_severity(level_pct: int | None) -> str:
     if level_pct is None:
         return "desconhecido"
-    s = get_settings()
-    return "critico" if level_pct <= s.alert_supply_crit_pct else "atencao" if level_pct <= s.alert_supply_warn_pct else "ok"
+    r = alert_config.current()
+    return "critico" if level_pct <= r.supply_crit_pct else "atencao" if level_pct <= r.supply_warn_pct else "ok"
 
 
 def stock_severity(item: SupplyItem) -> str:

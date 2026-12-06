@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ---------- agente ----------
@@ -390,9 +390,31 @@ class MovementIn(BaseModel):
 Topic = Literal["insumos", "estoque", "cotas", "servidores", "impressoras"]
 
 
-class RecipientIn(BaseModel):
+class RecipientSchedule(BaseModel):
+    min_severity: Literal["atencao", "critico"] = "atencao"
+    days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])  # 0=segunda ... 6=domingo
+    hour_start: int = Field(default=0, ge=0, le=23)
+    hour_end: int = Field(default=24, ge=1, le=24)
+    critical_anytime: bool = True
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[int]) -> list[int]:
+        days = sorted({d for d in v if 0 <= d <= 6})
+        if not days:
+            raise ValueError("Escolha ao menos um dia")
+        return days
+
+
+class RecipientIn(RecipientSchedule):
     email: str = Field(max_length=255, pattern=r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
     name: str | None = Field(default=None, max_length=128)
+    topics: list[Topic] = Field(default_factory=lambda: ["insumos", "estoque", "cotas", "servidores", "impressoras"])
+    active: bool = True
+
+
+class RecipientBulkIn(RecipientSchedule):
+    emails: str = Field(min_length=3, max_length=8000)  # separados por vírgula, ponto e vírgula, espaço ou linha
     topics: list[Topic] = Field(default_factory=lambda: ["insumos", "estoque", "cotas", "servidores", "impressoras"])
     active: bool = True
 
@@ -401,6 +423,18 @@ class RecipientUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=128)
     topics: list[Topic] | None = None
     active: bool | None = None
+    min_severity: Literal["atencao", "critico"] | None = None
+    days: list[int] | None = None
+    hour_start: int | None = Field(default=None, ge=0, le=23)
+    hour_end: int | None = Field(default=None, ge=1, le=24)
+    critical_anytime: bool | None = None
+
+
+class AlertConfigIn(BaseModel):
+    interval_minutes: int = Field(ge=1, le=1440)
+    reminder_hours: int = Field(ge=1, le=720)
+    supply_warn_pct: int = Field(ge=1, le=99)
+    supply_crit_pct: int = Field(ge=0, le=98)
 
 
 # ---------- controle de impressão ----------
