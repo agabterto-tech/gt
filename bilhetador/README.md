@@ -113,7 +113,7 @@ A documentação interativa da API fica em `/api/docs`.
 
 - **Usuários**: criação e edição manual, importação CSV, ações em massa (cota, setor, crédito, ativar/desativar, restrição), saldo com lançamentos e histórico por usuário.
 - **Insumos**: níveis de toner/cilindro/fusor por impressora (lidos por SNMP pelo agente 1.2, **recurso experimental, ainda não validado em campo**) e estoque do almoxarifado com entradas, saídas e mínimo.
-- **Alertas**: painel colorido (crítico em vermelho, atenção em laranja) e e-mail HTML com as mesmas cores. Configure `BILHETADOR_SMTP_*` no `.env`; cadastre destinatários e assuntos em *Alertas*. Cada alerta é enviado ao surgir ou agravar e repetido a cada 24 h enquanto persistir.
+- **Alertas**: painel colorido (crítico em vermelho, atenção em laranja) e e-mail HTML com as mesmas cores. O servidor de e-mail é configurado em *Alertas > Configurar SMTP* (permissão *Gerir acessos*), com modelos para Gmail, Microsoft 365 e relay interno, botão *Testar conexão* com mensagem de erro explicada e senha guardada criptografada (chave derivada da `BILHETADOR_SECRET_KEY`; se ela mudar, informe a senha de novo). A configuração do painel tem prioridade sobre `BILHETADOR_SMTP_*` do `.env`, que continua valendo como alternativa. Cadastre destinatários e assuntos em *Alertas*. Cada alerta é enviado ao surgir ou agravar e repetido a cada 24 h enquanto persistir.
 - No agente: `Install-Agent.ps1 -SnmpCommunity <comunidade>` ou `-NoSnmp`. Reinstale o agente nos servidores para ativar a leitura de toner.
 
 ## Filtros

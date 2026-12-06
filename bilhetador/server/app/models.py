@@ -12,6 +12,7 @@ from sqlalchemy import (
     LargeBinary,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -418,5 +419,21 @@ class Branding(Base):
     footer_text: Mapped[str | None] = mapped_column(String(255))
     logo: Mapped[bytes | None] = mapped_column(LargeBinary)
     logo_mime: Mapped[str | None] = mapped_column(String(32))
+    updated_by: Mapped[str | None] = mapped_column(String(128))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SmtpSettings(Base):
+    """Servidor de e-mail configurado pelo painel (linha única, id=1). Tem prioridade sobre o .env."""
+
+    __tablename__ = "smtp_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer, default=587)
+    security: Mapped[str] = mapped_column(String(10), default="starttls")  # starttls | ssl | none
+    username: Mapped[str | None] = mapped_column(String(255))
+    password_enc: Mapped[str | None] = mapped_column(Text)  # Fernet, chave derivada da SECRET_KEY
+    from_addr: Mapped[str] = mapped_column(String(255))
     updated_by: Mapped[str | None] = mapped_column(String(128))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

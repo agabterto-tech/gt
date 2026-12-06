@@ -1025,6 +1025,89 @@ async function viewSupplies() {
   return withFilters(defs, fs("insumos"), build);
 }
 
+/* ---------- servidor de e-mail (SMTP) pelo painel ---------- */
+const SMTP_PRESETS = {
+  gmail: { label: "Gmail / Google Workspace", host: "smtp.gmail.com", port: 587, security: "starttls", hint: "Use uma senha de app (Conta Google > Segurança > Senhas de app). A senha normal é recusada." },
+  m365: { label: "Microsoft 365 / Outlook", host: "smtp.office365.com", port: 587, security: "starttls", hint: "Ative o SMTP autenticado na caixa: Admin Center > Usuários > a conta > Email > Gerenciar aplicativos de e-mail." },
+  relay: { label: "Exchange local / relay interno", host: "", port: 25, security: "none", hint: "Sem usuário e senha: libere o IP do servidor do Bilhetador no conector de recebimento." },
+  other: { label: "Outro provedor", host: "", port: 587, security: "starttls", hint: "Porta 587 com STARTTLS ou 465 com SSL." },
+};
+async function smtpEditor(onDone) {
+  const cur = await api("/api/v1/smtp");
+  const err = h("p", { class: "form-error", role: "alert" });
+  const ok = h("p", { class: "form-ok", role: "status" });
+  const field = (label, input, hint) => h("label", {}, label, input, hint ? h("small", { class: "hint" }, hint) : null);
+  const guess = /gmail|google/.test(cur.host) ? "gmail" : /office365|outlook/.test(cur.host) ? "m365" : cur.host ? "other" : "gmail";
+  const presetHint = h("small", { class: "hint" }, SMTP_PRESETS[guess].hint);
+  const preset = h("select", { name: "preset" }, Object.entries(SMTP_PRESETS).map(([k, p]) => h("option", { value: k, selected: k === guess }, p.label)));
+  const host = h("input", { name: "host", value: cur.host || SMTP_PRESETS[guess].host, required: true, placeholder: "smtp.gmail.com", autocomplete: "off", maxlength: 255 });
+  const port = h("input", { name: "port", type: "number", min: 1, max: 65535, value: cur.port || 587, required: true });
+  const sec = h("select", { name: "security" }, [["starttls", "STARTTLS (porta 587)"], ["ssl", "SSL/TLS (porta 465)"], ["none", "Nenhuma (relay interno, porta 25)"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === (cur.security || "starttls") }, l)));
+  const user = h("input", { name: "username", value: cur.username || "", placeholder: "conta@unimedsaocarlos.com.br", autocomplete: "off", maxlength: 255 });
+  const pass = h("input", { name: "password", type: "password", autocomplete: "new-password", maxlength: 512,
+    placeholder: cur.has_password && cur.source === "painel" ? "•••••••• (deixe vazio para manter)" : "senha ou senha de app" });
+  const fromMatch = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(cur.from_addr || "");
+  const fromName = h("input", { name: "from_name", value: fromMatch ? fromMatch[1].trim() : "Bilhetador TI", maxlength: 120 });
+  const fromAddr = h("input", { name: "from_addr", type: "email", value: fromMatch ? fromMatch[2] : (cur.from_addr || ""), required: true, placeholder: "mesmo e-mail da conta", maxlength: 255 });
+  const testTo = h("input", { name: "test_to", type: "email", value: state.me?.email || "", placeholder: "seu e-mail para receber o teste", maxlength: 255 });
+  preset.onchange = () => {
+    const p = SMTP_PRESETS[preset.value];
+    if (p.host) host.value = p.host;
+    port.value = p.port; sec.value = p.security; presetHint.textContent = p.hint;
+    if (preset.value === "relay") { user.value = ""; pass.value = ""; }
+  };
+  sec.onchange = () => { if (sec.value === "ssl" && port.value === "587") port.value = 465; if (sec.value === "starttls" && port.value === "465") port.value = 587; };
+  user.oninput = () => { if (!fromAddr.dataset.touched && user.value.includes("@")) fromAddr.value = user.value; };
+  fromAddr.oninput = () => { fromAddr.dataset.touched = "1"; };
+  const body = () => ({ host: host.value.trim(), port: Number(port.value), security: sec.value, username: user.value.trim() || null,
+    password: pass.value || null, from_addr: fromAddr.value.trim(), from_name: fromName.value.trim() || null });
+  const busy = (on) => dlg.querySelectorAll("button").forEach((b) => { b.disabled = on; });
+  const run = async (fn) => {
+    err.textContent = ""; ok.textContent = "";
+    if (!form.reportValidity()) return;
+    busy(true);
+    try { await fn(); } catch (e) { ok.textContent = ""; err.textContent = e.message; } finally { busy(false); }
+  };
+  const test = () => run(async () => {
+    if (!testTo.value) { testTo.focus(); throw new Error("Informe um e-mail para receber o teste."); }
+    ok.textContent = "Conectando ao servidor…";
+    const r = await api("/api/v1/smtp/test", { method: "POST", body: { to: testTo.value.trim(), config: body() } });
+    ok.textContent = `Funcionou. E-mail de teste enviado para ${r.to}. Confira a caixa de entrada e o spam, depois clique em Salvar.`;
+  });
+  const save = () => run(async () => {
+    await api("/api/v1/smtp", { method: "PUT", body: body() });
+    toast("Servidor de e-mail salvo. Os alertas já usam esta configuração.");
+    dlg.close(); onDone?.();
+  });
+  const remove = () => run(async () => {
+    await api("/api/v1/smtp", { method: "DELETE" });
+    toast("Configuração do painel removida."); dlg.close(); onDone?.();
+  });
+  const dlg = h("dialog", { class: "modal" });
+  const form = h("form", { class: "modal-body", onsubmit: (e) => { e.preventDefault(); save(); } },
+    h("h2", {}, "Servidor de e-mail (SMTP)"),
+    h("p", { class: "muted" }, "Usado nos alertas e nos relatórios agendados. A senha é guardada criptografada e nunca volta para a tela.",
+      cur.source === "env" ? " Hoje vale a configuração do .env; ao salvar aqui, esta passa a valer." : ""),
+    cur.password_unreadable ? h("p", { class: "form-error" }, "A senha salva não pode ser lida (a SECRET_KEY mudou). Informe a senha de novo.") : null,
+    field("Provedor", preset), presetHint,
+    h("div", { class: "form-grid" }, field("Servidor SMTP", host), field("Porta", port)),
+    field("Segurança", sec),
+    h("div", { class: "form-grid" }, field("Usuário (login)", user, "Vazio para relay sem autenticação"), field("Senha", pass)),
+    h("div", { class: "form-grid" }, field("Nome do remetente", fromName), field("E-mail do remetente", fromAddr, "Normalmente igual ao usuário")),
+    h("div", { class: "test-row" }, field("Enviar teste para", testTo), h("button", { type: "button", class: "btn", onclick: test }, "Testar conexão")),
+    ok, err,
+    h("div", { class: "modal-actions" },
+      cur.source === "painel" ? h("button", { type: "button", class: "btn danger", style: "margin-right:auto", onclick: remove }, "Remover do painel") : null,
+      h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancelar"),
+      h("button", { class: "btn primary" }, "Salvar")));
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  host.focus();
+}
+
 async function viewAlerts() {
   const [a, recipients] = await Promise.all([api("/api/v1/alerts"), api("/api/v1/alerts/recipients")]);
   const reload = () => render();
@@ -1083,14 +1166,7 @@ async function viewAlerts() {
     : a.warning ? h("div", { class: "banner atencao" }, h("strong", {}, `${a.warning} alerta(s) de atenção.`))
     : h("div", { class: "banner ok" }, h("strong", {}, "Tudo certo."), " Nenhum alerta ativo no momento.");
   const openA = (x) => alertDetail(x, reload);
-  return [
-    h("div", { class: "grid kpis" },
-      kpi("Críticos", int(a.critical), h("span", { class: "delta flat" }, "precisam de ação imediata")),
-      kpi("Atenção", int(a.warning), h("span", { class: "delta flat" }, "programar tratamento")),
-      kpi("Reconhecidos", int(a.acknowledged || 0), h("span", { class: "delta flat" }, "alguém já está tratando")),
-      kpi("Resolvidos em 7 dias", int(a.resolved_7d || 0), h("span", { class: "delta flat" }, "ocorrências encerradas"))),
-    banner,
-    h("div", { class: "alert-list" }, ...alerts.map((x) => h("article", { class: `alert-card ${x.severity} clickable${x.acknowledged_at ? " acked" : ""}`, tabindex: "0", role: "button",
+  const alertCard = (x) => h("article", { class: `alert-card ${x.severity} clickable${x.acknowledged_at ? " acked" : ""}`, tabindex: "0", role: "button",
       title: "Ver detalhes", onclick: () => openA(x), onkeydown: (e) => { if (e.key === "Enter") openA(x); } },
       h("div", { class: "alert-tag" }, SEV[x.severity]),
       h("div", { class: "alert-body" },
@@ -1099,13 +1175,44 @@ async function viewAlerts() {
         h("strong", {}, x.title), x.detail ? h("p", {}, x.detail) : null,
         x.action ? h("p", { class: "alert-action" }, h("b", {}, "O que fazer: "), x.action) : null,
         x.lines?.length ? h("ul", {}, ...x.lines.slice(0, 5).map((l) => h("li", {}, l)), x.lines.length > 5 ? h("li", { class: "muted" }, `e mais ${x.lines.length - 5}…`) : null) : null),
-      h("span", { class: "alert-go", "aria-hidden": "true" }, "›")))),
+      h("span", { class: "alert-go", "aria-hidden": "true" }, "›"));
+  const shown = 10;
+  const active = recipients.filter((r) => r.active).length;
+  const goMail = () => document.getElementById("alertas-email")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const mailBar = h("div", { class: `mail-bar ${a.smtp_configured && active ? "ok" : "pending"}` },
+    h("div", {},
+      h("strong", {}, "Envio por e-mail: "),
+      a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
+      active ? pill("sev-ok", `${active} destinatário(s) ativo(s)`) : pill("sev-atencao", "nenhum destinatário"),
+      h("div", { class: "muted small" }, !a.smtp_configured ? "Os alertas aparecem só aqui no painel até o servidor de e-mail ser configurado."
+        : !active ? "Cadastre quem deve receber os alertas." : `Servidor ${a.smtp_host}. Verificação a cada poucos minutos; repetição a cada 24 h até resolver ou reconhecer.`)),
+    h("div", { class: "toolbar" },
+      can("gerir_acessos") ? h("button", { class: `btn sm${a.smtp_configured ? "" : " primary"}`, onclick: () => smtpEditor(reload) }, a.smtp_configured ? "Configurar SMTP" : "Configurar e-mail (SMTP)") : null,
+      can("gerir_alertas") ? h("button", { class: `btn sm${a.smtp_configured ? " primary" : ""}`, onclick: () => recipientEditor(null) }, "Novo destinatário") : null,
+      can("gerir_alertas") && a.smtp_configured ? h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "E-mail de teste") : null,
+      h("button", { class: "btn sm", onclick: goMail }, "Ver configuração")));
+  return [
+    h("div", { class: "grid kpis" },
+      kpi("Críticos", int(a.critical), h("span", { class: "delta flat" }, "precisam de ação imediata")),
+      kpi("Atenção", int(a.warning), h("span", { class: "delta flat" }, "programar tratamento")),
+      kpi("Reconhecidos", int(a.acknowledged || 0), h("span", { class: "delta flat" }, "alguém já está tratando")),
+      kpi("Resolvidos em 7 dias", int(a.resolved_7d || 0), h("span", { class: "delta flat" }, "ocorrências encerradas"))),
+    mailBar,
+    banner,
+    h("div", { class: "alert-list" }, ...alerts.slice(0, shown).map(alertCard)),
+    alerts.length > shown ? h("div", { class: "toolbar center" }, h("button", { class: "btn", onclick: (e) => {
+      const list = e.target.closest(".toolbar").previousElementSibling;
+      alerts.slice(shown).forEach((x) => list.append(alertCard(x)));
+      e.target.closest(".toolbar").remove();
+    } }, `Mostrar todos os ${alerts.length} alertas`)) : null,
     historyCard,
+    h("div", { id: "alertas-email" }),
     card("E-mail de alertas", can("gerir_alertas") ? h("div", { class: "toolbar" },
+      can("gerir_acessos") ? h("button", { class: "btn sm", onclick: () => smtpEditor(reload) }, "Configurar SMTP") : null,
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/run", (r) => `Verificação concluída: ${r.alerts ?? 0} alerta(s) ativos, ${r.emails ?? 0} e-mail(s) enviado(s).`) }, "Verificar e enviar agora"),
       h("button", { class: "btn sm", onclick: () => act("/api/v1/alerts/test", (r) => `E-mail de teste enviado para ${r.sent} destinatário(s).`, {}) }, "Enviar e-mail de teste")) : null,
     h("p", {}, a.smtp_configured ? pill("sev-ok", "SMTP configurado") : pill("sev-critico", "SMTP não configurado"), " ",
-      h("span", { class: "muted small" }, a.smtp_configured ? `Servidor ${a.smtp_host}. ` : "Defina BILHETADOR_SMTP_HOST no .env para enviar e-mails. ",
+      h("span", { class: "muted small" }, a.smtp_configured ? `Servidor ${a.smtp_host} (${a.smtp_source === "painel" ? "configurado pelo painel" : "definido no .env"}). ` : "Clique em Configurar SMTP para informar o servidor de e-mail. ",
         `Limites de toner: atenção ≤ ${a.thresholds.warn}%, crítico ≤ ${a.thresholds.crit}%.`))),
     card("Destinatários", can("gerir_alertas") ? h("button", { class: "btn primary sm", onclick: () => recipientEditor(null) }, "Novo destinatário") : null, table([
       { t: "E-mail", v: (r) => h("div", {}, h("strong", {}, r.email), h("div", { class: "muted small" }, r.name || "")) },

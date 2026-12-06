@@ -463,3 +463,23 @@ dialog.sheet .modal-body { gap: 14px; }
 .mbar-cols .in { background: #00995d; } .mbar-cols .out { background: #e8710a; }
 .mbar small { font-size: 11px; color: #6b7f7a; }
 @media (max-width: 700px) { .supply-row { grid-template-columns: 1fr; } .sheet-badges { justify-content: flex-start; } }
+
+/* barra de envio por e-mail no topo dos alertas */
+.mail-bar { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;
+  background: var(--superficie); box-shadow: var(--sombra); border-left: 4px solid var(--verde);
+  border-radius: var(--raio); padding: 16px 20px; }
+.mail-bar.pending { border-left-color: var(--laranja); }
+.mail-bar .muted.small { margin-top: 4px; }
+.toolbar.center { justify-content: center; margin: 4px 0 20px; }
+
+/* formulário do SMTP */
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.form-grid > label { min-width: 0; }
+.form-ok { color: var(--verde-escuro); font-weight: 600; margin: 0; font-size: 13px; }
+.form-ok:empty { display: none; }
+.test-row { display: flex; gap: 10px; align-items: flex-end; padding: 12px; border-radius: 12px; background: var(--verde-suave); }
+.test-row > label { flex: 1; min-width: 0; margin: 0; }
+@media (max-width: 560px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .test-row { flex-direction: column; align-items: stretch; }
+}

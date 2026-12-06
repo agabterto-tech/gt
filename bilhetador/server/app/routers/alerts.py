@@ -14,6 +14,7 @@ from app.schemas import RecipientIn, RecipientUpdate
 from app.security import Principal, audit, current_principal, require
 from app.services import alerts as svc
 from app.services.exporter import Col, export
+from app.services import smtp as smtp_svc
 from app.services.mailer import Alert, smtp_configured
 
 router = APIRouter(prefix="/api/v1/alerts", tags=["alertas"])
@@ -31,9 +32,11 @@ def current_alerts(db: Session = Depends(get_db), _: Principal = Depends(current
     states = {st.key: st for st in db.scalars(select(AlertState))}
     order = {"critico": 0, "atencao": 1}
     items.sort(key=lambda a: (order[a.severity], a.topic, a.title))
+    cfg = smtp_svc.effective(settings)
     return {
-        "smtp_configured": smtp_configured(settings),
-        "smtp_host": settings.smtp_host,
+        "smtp_configured": cfg is not None,
+        "smtp_host": cfg.host if cfg else None,
+        "smtp_source": cfg.source if cfg else None,
         "thresholds": {"warn": settings.alert_supply_warn_pct, "crit": settings.alert_supply_crit_pct},
         "critical": sum(a.severity == "critico" for a in items),
         "warning": sum(a.severity == "atencao" for a in items),
@@ -183,7 +186,7 @@ def run_now(db: Session = Depends(get_db), admin: Principal = Depends(require("g
 def send_test(body: dict | None = None, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     settings = get_settings()
     if not smtp_configured(settings):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "SMTP não configurado (BILHETADOR_SMTP_HOST).")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "SMTP não configurado. Use o botão Configurar SMTP.")
     email = (body or {}).get("email")
     targets = [email] if email else [r.email for r in db.scalars(select(AlertRecipient).where(AlertRecipient.active.is_(True)))]
     if not targets:
@@ -199,7 +202,7 @@ def send_test(body: dict | None = None, db: Session = Depends(get_db), admin: Pr
         try:
             svc.send_to(settings, target, sample, "Este é um e-mail de teste. Os alertas abaixo são exemplos.")
         except Exception as exc:  # noqa: BLE001
-            failures.append(f"{target}: {type(exc).__name__}")
+            failures.append(f"{target}: {smtp_svc.explain(exc)}")
     audit(db, admin, "alerta_teste", f"{len(targets)} destinatário(s)")
     db.commit()
     if failures:
