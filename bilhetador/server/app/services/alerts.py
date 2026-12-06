@@ -6,8 +6,8 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models import AlertIncident, AlertRecipient, AlertState, Printer, PrinterSupply, PrintServer, SupplyItem, SupplyReading
-from app.services import reports
+from app.models import AlertDelivery, AlertIncident, AlertRecipient, AlertState, Printer, PrinterSupply, PrintServer, SupplyItem, SupplyReading
+from app.services import alert_config, reports
 from app.services.mailer import (
     RANK, Alert, render_html, render_text, send_mail, smtp_configured, subject_for,
 )
@@ -41,14 +41,15 @@ def _aware(dt: datetime | None) -> datetime | None:
 def evaluate(db: Session, settings: Settings) -> list[Alert]:
     now = datetime.now(UTC)
     alerts: list[Alert] = []
+    rules = alert_config.current(settings)
 
     # 1) Insumos dentro das impressoras
     rows = db.execute(select(PrinterSupply, Printer).join(Printer, Printer.id == PrinterSupply.printer_id)
                       .where(Printer.active.is_(True))).all()
     for sup, printer in rows:
-        if sup.level_pct is None or sup.level_pct > settings.alert_supply_warn_pct:
+        if sup.level_pct is None or sup.level_pct > rules.supply_warn_pct:
             continue
-        sev = "critico" if sup.level_pct <= settings.alert_supply_crit_pct else "atencao"
+        sev = "critico" if sup.level_pct <= rules.supply_crit_pct else "atencao"
         where = f" · {printer.location}" if printer.location else ""
         alerts.append(Alert(f"insumo:{printer.id}:{sup.name}", "insumos", sev,
                             f"{sup.name} em {sup.level_pct}% — {printer.name}",
@@ -122,7 +123,9 @@ def send_to(settings: Settings, email: str, alerts: list[Alert], intro: str | No
 
 
 def _wants(recipient: AlertRecipient, alert: Alert) -> bool:
-    return alert.topic in {t.strip() for t in recipient.topics.split(",")}
+    """Assunto marcado e gravidade igual ou acima da mínima do destinatário."""
+    return (alert.topic in {t.strip() for t in recipient.topics.split(",")}
+            and RANK[alert.severity] >= RANK.get(recipient.min_severity or "atencao", 1))
 
 
 def run_alerts(db: Session, settings: Settings | None = None, *, force: bool = False) -> dict:
@@ -134,7 +137,7 @@ def run_alerts(db: Session, settings: Settings | None = None, *, force: bool = F
     alerts = evaluate(db, settings)
     now = datetime.now(UTC)
     states = {s.key: s for s in db.scalars(select(AlertState))}
-    reminder = timedelta(hours=settings.alerts_reminder_hours)
+    reminder = timedelta(hours=alert_config.current(settings).reminder_hours)
 
     due: list[Alert] = []
     for a in alerts:
@@ -166,21 +169,44 @@ def run_alerts(db: Session, settings: Settings | None = None, *, force: bool = F
                 inc.resolved_at = now
             db.delete(st)  # resolvido: se voltar a ocorrer, abre nova ocorrência e avisa de novo
 
+    # Envio por destinatário: cada um tem assuntos, gravidade mínima e horário próprios.
+    deliveries = {(d.key, d.recipient_id): d for d in db.scalars(select(AlertDelivery))}
+    for (key, rid), d in list(deliveries.items()):
+        if key not in active:
+            db.delete(d)
+            del deliveries[(key, rid)]
     sent_to = 0
-    if due and smtp_configured(settings):
+    if alerts and smtp_configured(settings):
         recipients = db.scalars(select(AlertRecipient).where(AlertRecipient.active.is_(True))).all()
-        delivered: set[str] = set()
+        notified: set[str] = set()
         for r in recipients:
-            mine = [a for a in due if _wants(r, a)]
+            open_now = force or alert_config.in_window(r, now)
+            mine: list[Alert] = []
+            for a in alerts:
+                if not _wants(r, a) or not (open_now or (a.severity == "critico" and r.critical_anytime)):
+                    continue
+                d, st = deliveries.get((a.key, r.id)), states[a.key]
+                if d is not None and RANK[a.severity] < RANK[d.severity]:
+                    d.severity = a.severity  # melhorou: registra para avisar se voltar a piorar
+                if (force or d is None or RANK[a.severity] > RANK[d.severity]
+                        or (st.acknowledged_at is None and now - _aware(d.last_sent) >= reminder)):
+                    mine.append(a)
             if not mine:
                 continue
             try:
                 send_to(settings, r.email, mine)
-                sent_to += 1
-                delivered.update(a.key for a in mine)
             except Exception:  # noqa: BLE001 - uma falha de SMTP não pode derrubar o agendador
                 log.exception("Falha ao enviar alerta para %s", r.email)
-        for key in delivered:
+                continue
+            sent_to += 1
+            for a in mine:
+                d = deliveries.get((a.key, r.id))
+                if d is None:
+                    d = deliveries[(a.key, r.id)] = AlertDelivery(key=a.key, recipient_id=r.id, severity=a.severity, last_sent=now)
+                    db.add(d)
+                d.severity, d.last_sent = a.severity, now
+                notified.add(a.key)
+        for key in notified:
             st = states[key]
             st.last_sent = now
             st.notify_count = (st.notify_count or 0) + 1

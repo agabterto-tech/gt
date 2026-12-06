@@ -1,17 +1,19 @@
 """Alertas: lista ao vivo, destinatários de e-mail, teste e verificação manual."""
+import re
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import AlertIncident, AlertRecipient, AlertState
-from app.schemas import RecipientIn, RecipientUpdate
+from app.models import AlertConfig, AlertDelivery, AlertIncident, AlertRecipient, AlertState
+from app.schemas import AlertConfigIn, RecipientBulkIn, RecipientIn, RecipientUpdate
 from app.security import Principal, audit, current_principal, require
+from app.services import alert_config
 from app.services import alerts as svc
 from app.services.exporter import Col, export
 from app.services import smtp as smtp_svc
@@ -22,7 +24,27 @@ router = APIRouter(prefix="/api/v1/alerts", tags=["alertas"])
 
 def _recipient(r: AlertRecipient) -> dict:
     return {"id": r.id, "email": r.email, "name": r.name, "active": r.active,
-            "topics": [t for t in r.topics.split(",") if t]}
+            "topics": [t for t in r.topics.split(",") if t], "min_severity": r.min_severity or "atencao",
+            "days": [int(d) for d in (r.days or "").split(",") if d.strip().isdigit()],
+            "hour_start": r.hour_start if r.hour_start is not None else 0,
+            "hour_end": r.hour_end if r.hour_end is not None else 24,
+            "critical_anytime": bool(r.critical_anytime)}
+
+
+def _apply_schedule(r: AlertRecipient, data: dict) -> None:
+    if data.get("min_severity") is not None:
+        r.min_severity = data["min_severity"]
+    if data.get("days") is not None:
+        days = sorted({d for d in data["days"] if 0 <= d <= 6})
+        if not days:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Escolha ao menos um dia")
+        r.days = ",".join(map(str, days))
+    if data.get("hour_start") is not None:
+        r.hour_start = data["hour_start"]
+    if data.get("hour_end") is not None:
+        r.hour_end = data["hour_end"]
+    if data.get("critical_anytime") is not None:
+        r.critical_anytime = data["critical_anytime"]
 
 
 @router.get("")
@@ -33,11 +55,13 @@ def current_alerts(db: Session = Depends(get_db), _: Principal = Depends(current
     order = {"critico": 0, "atencao": 1}
     items.sort(key=lambda a: (order[a.severity], a.topic, a.title))
     cfg = smtp_svc.effective(settings)
+    rules = alert_config.current(settings)
     return {
         "smtp_configured": cfg is not None,
         "smtp_host": cfg.host if cfg else None,
         "smtp_source": cfg.source if cfg else None,
-        "thresholds": {"warn": settings.alert_supply_warn_pct, "crit": settings.alert_supply_crit_pct},
+        "thresholds": {"warn": rules.supply_warn_pct, "crit": rules.supply_crit_pct},
+        "rules": {"interval_minutes": rules.interval_minutes, "reminder_hours": rules.reminder_hours, "source": rules.source},
         "critical": sum(a.severity == "critico" for a in items),
         "warning": sum(a.severity == "atencao" for a in items),
         "acknowledged": sum(1 for a in items if (st := states.get(a.key)) and st.acknowledged_at),
@@ -218,6 +242,7 @@ def list_recipients(db: Session = Depends(get_db), _: Principal = Depends(curren
 @router.post("/recipients", status_code=201)
 def add_recipient(body: RecipientIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
     r = AlertRecipient(email=body.email.strip().lower(), name=body.name, topics=",".join(body.topics), active=body.active)
+    _apply_schedule(r, body.model_dump())
     db.add(r)
     try:
         db.flush()
@@ -227,6 +252,55 @@ def add_recipient(body: RecipientIn, db: Session = Depends(get_db), admin: Princ
     audit(db, admin, "destinatario_criado", r.email)
     db.commit()
     return _recipient(r)
+
+
+EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+
+
+@router.post("/recipients/bulk", status_code=201)
+def add_recipients_bulk(body: RecipientBulkIn, db: Session = Depends(get_db),
+                        admin: Principal = Depends(require("gerir_alertas"))) -> dict:
+    """Cadastra vários e-mails de uma vez com os mesmos assuntos e horário; ignora os já cadastrados."""
+    emails = list(dict.fromkeys(e.strip().lower() for e in re.split(r"[,;\s]+", body.emails) if e.strip()))
+    invalid = [e for e in emails if not EMAIL_RE.match(e) or len(e) > 255]
+    if invalid:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"E-mail inválido: {', '.join(invalid[:5])}")
+    if not emails or len(emails) > 200:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Informe de 1 a 200 e-mails")
+    existing = set(db.scalars(select(AlertRecipient.email).where(AlertRecipient.email.in_(emails))))
+    created = []
+    for e in emails:
+        if e in existing:
+            continue
+        r = AlertRecipient(email=e, name=None, topics=",".join(body.topics), active=body.active)
+        _apply_schedule(r, body.model_dump())
+        db.add(r)
+        created.append(e)
+    audit(db, admin, "destinatario_criado", f"{len(created)} em lote: {', '.join(created)[:400]}")
+    db.commit()
+    return {"created": created, "skipped": sorted(existing)}
+
+
+@router.get("/config")
+def get_config(_: Principal = Depends(current_principal)) -> dict:
+    r = alert_config.current()
+    return {"interval_minutes": r.interval_minutes, "reminder_hours": r.reminder_hours,
+            "supply_warn_pct": r.supply_warn_pct, "supply_crit_pct": r.supply_crit_pct, "source": r.source}
+
+
+@router.put("/config")
+def save_config(body: AlertConfigIn, db: Session = Depends(get_db), admin: Principal = Depends(require("gerir_alertas"))) -> dict:
+    if body.supply_crit_pct >= body.supply_warn_pct:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "O limite crítico precisa ser menor que o de atenção")
+    row = db.get(AlertConfig, 1) or AlertConfig(id=1)
+    row.interval_minutes, row.reminder_hours = body.interval_minutes, body.reminder_hours
+    row.supply_warn_pct, row.supply_crit_pct = body.supply_warn_pct, body.supply_crit_pct
+    row.updated_by, row.updated_at = admin.username, datetime.now(UTC)
+    db.add(row)
+    audit(db, admin, "regras_alerta_alteradas", body.model_dump_json())
+    db.commit()
+    alert_config.invalidate()
+    return get_config(admin)
 
 
 @router.patch("/recipients/{rid}")
@@ -242,6 +316,7 @@ def update_recipient(rid: int, body: RecipientUpdate, db: Session = Depends(get_
         r.topics = ",".join(changes["topics"])
     if changes.get("active") is not None:
         r.active = changes["active"]
+    _apply_schedule(r, changes)
     audit(db, admin, "destinatario_alterado", f"{r.email}: {changes}")
     db.commit()
     return _recipient(r)
@@ -253,5 +328,6 @@ def delete_recipient(rid: int, db: Session = Depends(get_db), admin: Principal =
     if r is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Destinatário não encontrado")
     audit(db, admin, "destinatario_excluido", r.email)
+    db.execute(delete(AlertDelivery).where(AlertDelivery.recipient_id == r.id))
     db.delete(r)
     db.commit()

@@ -27,6 +27,8 @@ def db():
     init_db()
     from app.routers import auth
     auth._attempts.clear()
+    from app.services import alert_config
+    alert_config.invalidate()
     with get_sessionmaker()() as session:
         session.add(PrintServer(name="PRINTSRV01", api_key_hash=hash_api_key(AGENT_KEY)))
         session.commit()
