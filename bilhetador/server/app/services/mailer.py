@@ -47,6 +47,7 @@ def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
     msg["From"], msg["To"], msg["Subject"] = cfg.from_addr, to, subject
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
+    _embed_logo(msg, html)
     for filename, content, mime in attachments or []:
         maintype, subtype = mime.split(";")[0].split("/", 1)
         msg.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
@@ -61,6 +62,22 @@ def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
         if cfg.username:
             client.login(cfg.username, cfg.password or "")
         client.send_message(msg)
+
+
+def _embed_logo(msg: EmailMessage, html: str) -> None:
+    """Anexa o logo institucional como imagem relacionada (cid) quando o HTML o referencia."""
+    from app.services.branding import load
+    from app.services.email_layout import LOGO_CID
+
+    if f"cid:{LOGO_CID}" not in html:
+        return
+    brand = load()
+    if not brand.logo:
+        return
+    maintype, subtype = (brand.logo_mime or "image/png").split("/", 1)
+    html_part = msg.get_payload()[-1]
+    html_part.add_related(brand.logo, maintype=maintype, subtype=subtype, cid=f"<{LOGO_CID}>",
+                          filename=f"logo.{'jpg' if subtype == 'jpeg' else subtype}")
 
 
 def subject_for(alerts: list[Alert]) -> str:
@@ -86,57 +103,46 @@ def render_text(alerts: list[Alert], link: str | None) -> str:
     return "\n".join(out)
 
 
-def render_html(alerts: list[Alert], link: str | None, intro: str | None = None) -> str:
-    from app.services.branding import load
+TOPIC_LABELS = {"insumos": "Toner nas impressoras", "estoque": "Estoque", "cotas": "Cotas",
+                "servidores": "Servidores de impressão", "impressoras": "Falhas de impressora"}
 
-    brand = load()
+
+def render_html(alerts: list[Alert], link: str | None, intro: str | None = None) -> str:
+    from app.services import email_layout as L
+
     worst = max((a.severity for a in alerts), key=lambda s: RANK[s], default="info")
     w = SEVERITY[worst]
     crit = sum(a.severity == "critico" for a in alerts)
     warn = sum(a.severity == "atencao" for a in alerts)
     headline = (f"{crit} alerta(s) crítico(s)" if crit else "") + (" e " if crit and warn else "") + \
                (f"{warn} de atenção" if warn else "") or "Tudo certo"
+    dark = {"critico": "#a10a2f", "atencao": "#b45309"}.get(worst, L.VERDE_ESCURO)
 
     def card(a: Alert) -> str:
         s = SEVERITY[a.severity]
         lines = "".join(f'<li style="margin:2px 0">{escape(line)}</li>' for line in a.lines)
         return f'''
-<tr><td style="padding:0 24px 12px">
- <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;background:{s["soft"]};border-left:6px solid {s["color"]};border-radius:10px">
-  <tr><td style="padding:14px 16px">
-   <span style="display:inline-block;background:{s["color"]};color:#ffffff;font:700 11px/1 Arial,sans-serif;letter-spacing:.08em;padding:5px 9px;border-radius:999px">{s["label"]}</span>
-   <span style="font:11px Arial,sans-serif;color:#6b7f7a;margin-left:8px;text-transform:uppercase;letter-spacing:.06em">{escape(a.topic)}</span>
-   <div style="font:700 16px/1.35 Arial,sans-serif;color:#12312c;margin-top:8px">{escape(a.title)}</div>
-   {f'<div style="font:14px/1.5 Arial,sans-serif;color:#2c3e3a;margin-top:4px">{escape(a.detail)}</div>' if a.detail else ""}
-   {f'<ul style="font:13px/1.5 Arial,sans-serif;color:#2c3e3a;margin:8px 0 0;padding-left:18px">{lines}</ul>' if lines else ""}
-   {f'<div style="font:13px/1.5 Arial,sans-serif;color:#12312c;margin-top:8px"><b>O que fazer:</b> {escape(a.action)}</div>' if a.action else ""}
+<tr><td style="padding:0 32px 12px">
+ <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;background:#ffffff;border:1px solid {L.LINHA};border-left:5px solid {s["color"]};border-radius:10px">
+  <tr><td style="padding:14px 18px">
+   <span style="display:inline-block;background:{s["soft"]};color:{s["color"]};font:700 10px/1 {L.FONT};letter-spacing:.1em;padding:5px 9px;border-radius:999px">{s["label"]}</span>
+   <span style="font:600 10px {L.FONT};color:{L.MUTED};margin-left:8px;text-transform:uppercase;letter-spacing:.08em">{escape(TOPIC_LABELS.get(a.topic, a.topic))}</span>
+   <div style="font:700 16px/1.35 {L.FONT};color:{L.TINTA};margin-top:9px">{escape(a.title)}</div>
+   {f'<div style="font:13px/1.5 {L.FONT};color:{L.TEXTO};margin-top:3px">{escape(a.detail)}</div>' if a.detail else ""}
+   {f'<ul style="font:13px/1.5 {L.FONT};color:{L.TEXTO};margin:8px 0 0;padding-left:18px">{lines}</ul>' if lines else ""}
+   {f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:10px"><tr><td style="background:{L.VERDE_SUAVE};border-radius:8px;padding:8px 12px;font:13px/1.45 {L.FONT};color:{L.TINTA}"><b style="color:{L.VERDE_ESCURO}">O que fazer:</b> {escape(a.action)}</td></tr></table>' if a.action else ""}
   </td></tr>
  </table>
 </td></tr>'''
 
-    cards = "".join(card(a) for a in sorted(alerts, key=lambda x: -RANK[x.severity]))
-    button = (f'<tr><td align="center" style="padding:12px 24px 28px"><a href="{escape(link)}" style="display:inline-block;'
-              f'background:#00995d;color:#ffffff;font:700 14px Arial,sans-serif;text-decoration:none;padding:12px 26px;'
-              f'border-radius:10px">Abrir o painel</a></td></tr>') if link else ""
-    intro_html = (f'<tr><td style="padding:0 24px 16px;font:14px/1.5 Arial,sans-serif;color:#2c3e3a">{escape(intro)}</td></tr>'
-                  if intro else "")
-    return f'''<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f7f6">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7f6"><tr><td align="center" style="padding:24px 12px">
- <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden">
-  <tr><td style="background:#0a5f55;padding:18px 24px;font:700 18px Arial,sans-serif;color:#ffffff">
-   <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b1d34b;margin-right:8px"></span>{escape(brand.org_name)}
-   <span style="font:400 12px Arial,sans-serif;color:#9fc9bb;margin-left:8px">{escape(brand.unit_name)}</span></td></tr>
-  <tr><td style="background:{w["color"]};padding:22px 24px">
-   <div style="font:700 12px Arial,sans-serif;letter-spacing:.1em;color:#ffffff;opacity:.9">{w["icon"]} {w["label"]}</div>
-   <div style="font:700 24px/1.25 Arial,sans-serif;color:#ffffff;margin-top:6px">{escape(headline)}</div></td></tr>
-  <tr><td style="height:18px"></td></tr>
-  {intro_html}
-  {cards}
-  {button}
-  <tr><td style="background:#f4f7f6;padding:14px 24px;font:12px/1.5 Arial,sans-serif;color:#6b7f7a">
-   Você recebe este e-mail por estar na lista de alertas do Bilhetador. Alertas ativos são repetidos uma vez por dia,
-   exceto os já reconhecidos no painel (voltam a avisar se piorarem).</td></tr>
- </table>
-</td></tr></table></body></html>'''
+    summary = L.kpi_grid([("Críticos", str(crit), "ação imediata" if crit else "nenhum", SEVERITY["critico"]["color"] if crit else None),
+                          ("Atenção", str(warn), "programar tratamento" if warn else "nenhum", SEVERITY["atencao"]["color"] if warn else None)])
+    body = (L.paragraph(intro) if intro else "") + summary + L.section_title("Ocorrências") + \
+        "".join(card(a) for a in sorted(alerts, key=lambda x: -RANK[x.severity])) + \
+        '<tr><td style="height:10px;line-height:10px;font-size:0">&nbsp;</td></tr>'
+    return L.layout(kicker=f"Alerta de impressão · {w['label']}", title=headline,
+                    subtitle="Monitoramento de impressoras, insumos e servidores de impressão.",
+                    body=body, accent=w["color"] if worst != "info" else L.VERDE, accent_dark=dark, link=link,
+                    preheader=f"{headline}: " + "; ".join(a.title for a in alerts[:3]),
+                    note="Você recebe este e-mail por estar na lista de alertas do Bilhetador. Alertas ativos são repetidos "
+                         "conforme as regras de envio, exceto os já reconhecidos no painel (voltam a avisar se piorarem).")

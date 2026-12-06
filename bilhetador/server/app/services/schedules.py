@@ -103,22 +103,87 @@ def build_report(db: Session, rep: ScheduledReport, start: date, end: date) -> t
     return filename, bytes(resp.body), resp.media_type
 
 
-def _html(rep: ScheduledReport, start: date, end: date, link: str | None) -> str:
-    from html import escape
+def _num(v) -> str:
+    return f"{int(v):,}".replace(",", ".")
 
-    from app.services.branding import load
 
-    brand = load()
-    btn = (f'<p><a href="{escape(link)}" style="background:#00995d;color:#fff;padding:10px 18px;border-radius:6px;'
-           f'text-decoration:none">Abrir o painel</a></p>') if link else ""
-    return (f'<div style="font-family:Segoe UI,Arial,sans-serif;color:#1f2d2a">'
-            f'<div style="background:#00995d;color:#fff;padding:14px 18px;border-radius:8px 8px 0 0">'
-            f'<b>{escape(brand.org_name)}</b> · {escape(brand.unit_name)}</div><div style="padding:16px 18px;border:1px solid #d9e5e1;'
-            f'border-top:0;border-radius:0 0 8px 8px"><h2 style="margin:0 0 8px;color:#0a5f55">{escape(rep.name)}</h2>'
-            f'<p>{escape(KIND_LABELS.get(rep.kind, rep.kind))} · {FREQ_LABELS.get(rep.frequency, "")} · '
-            f'período de {start:%d/%m/%Y} a {end:%d/%m/%Y}.</p><p>O arquivo está em anexo.</p>{btn}'
-            f'<p style="color:#6b7f7a;font-size:12px">Para deixar de receber, peça ao administrador do painel.</p>'
-            f'</div></div>')
+def _money(v) -> str:
+    return f"R$\u00a0{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _delta(cur, prev, money=False) -> tuple[str | None, str | None]:
+    if not prev:
+        return ("sem base no período anterior", None)
+    pct = (float(cur) - float(prev)) / float(prev) * 100
+    if abs(pct) < 0.5:
+        return ("estável em relação ao período anterior", None)
+    arrow = "▲" if pct > 0 else "▼"
+    color = "#b45309" if pct > 0 else "#00995d"  # imprimir mais é custo: alta em laranja, queda em verde
+    return (f"{arrow} {abs(pct):.0f}% em relação ao período anterior", color)
+
+
+def summary_data(db: Session, rep: ScheduledReport, start: date, end: date) -> dict | None:
+    """Números do período para o corpo do e-mail (mesmo escopo e filtros do arquivo)."""
+    from app.routers import reports as rep_r
+    from app.services import reports
+
+    if rep.kind not in GROUPED and rep.kind != "jobs":
+        return None
+    who = owner_principal(db, rep.created_by)
+    if not who.can("ver_relatorios"):
+        return None
+    flt = rep_r.job_filter(**({k: None for k in JOB_FILTERS} | _filter_kwargs(json.loads(rep.filters or "{}"))), who=who)
+    span = (end - start).days + 1
+    prev_end = start - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=span - 1)
+    by = rep.kind if rep.kind in GROUPED and rep.kind not in ("day", "month") else "department"
+    return {"cur": reports.kpis(db, start, end, where=flt), "prev": reports.kpis(db, prev_start, prev_end, where=flt),
+            "by": by, "top": reports.grouped(db, start, end, by, 5, where=flt)}
+
+
+TOP_TITLE = {"department": "Setores que mais imprimiram", "user": "Usuários que mais imprimiram",
+             "printer": "Impressoras mais usadas", "server": "Servidores com mais impressões",
+             "client": "Estações que mais imprimiram", "group": "Grupos que mais imprimiram"}
+
+
+def _html(rep: ScheduledReport, start: date, end: date, link: str | None, *, filename: str = "", size: int = 0,
+          data: dict | None = None) -> str:
+    from app.services import email_layout as L
+
+    same_day = start == end
+    period_txt = f"{start:%d/%m/%Y}" if same_day else f"{start:%d/%m/%Y} a {end:%d/%m/%Y}"
+    kind = KIND_LABELS.get(rep.kind, rep.kind)
+    body = L.paragraph(f"Segue o relatório {FREQ_LABELS.get(rep.frequency, '').lower()} \u201c{rep.name}\u201d, "
+                       f"referente a {period_txt}. O arquivo completo está em anexo.")
+    if data:
+        c, p = data["cur"], data["prev"]
+        body += L.section_title("Resumo do período")
+        body += L.kpi_grid([
+            ("Páginas impressas", _num(c["pages"]), *_delta(c["pages"], p["pages"])),
+            ("Custo estimado", _money(c["cost"]), *_delta(c["cost"], p["cost"])),
+            ("Trabalhos", _num(c["jobs"]), f"{_num(c['active_users'])} usuário(s) · {_num(c['active_printers'])} impressora(s)", None),
+            ("Páginas coloridas", f"{str(c['color_pct']).replace('.', ',')}%", f"{_num(c['color_pages'])} de {_num(c['pages'])} páginas", None),
+        ])
+        if data["top"]:
+            body += L.section_title(TOP_TITLE.get(data["by"], "Destaques"))
+            body += L.data_table(["", "Páginas", "Custo"],
+                                 [[f"{i}. {r['name']}", _num(r["pages"]), _money(r["cost"])] for i, r in enumerate(data["top"], 1)],
+                                 ["left", "right", "right"])
+    body += L.section_title("Dados do relatório")
+    rows = [("Relatório", rep.name), ("Tipo", kind), ("Período", period_txt),
+            ("Frequência", FREQ_LABELS.get(rep.frequency, "")), ("Solicitado por", rep.created_by)]
+    if filename:
+        kb = max(1, round(size / 1024))
+        rows.append(("Arquivo em anexo", f"{filename} ({'PDF' if filename.endswith('.pdf') else 'Excel'}, {kb} KB)"))
+    body += L.info_table(rows)
+    body += L.callout("<b>Integridade:</b> o PDF traz no rodapé o hash SHA-256 do conteúdo, a data de emissão e a "
+                      "paginação, e termina com campos de assinatura para conferência.")
+    return L.layout(kicker=f"Relatório {FREQ_LABELS.get(rep.frequency, '').lower()} · {kind}", title=rep.name,
+                    subtitle=f"Período: {period_txt}", body=body, link=link, link_label="Abrir relatórios no painel",
+                    preheader=(f"{_num(data['cur']['pages'])} páginas, {_money(data['cur']['cost'])} em {period_txt}"
+                               if data else f"{kind} · {period_txt}"),
+                    note="Você recebe este relatório porque foi incluído no agendamento. Para deixar de receber, "
+                         "peça ao administrador do painel.")
 
 
 def send(db: Session, rep: ScheduledReport, settings: Settings | None = None, *, today: date | None = None,
@@ -132,8 +197,17 @@ def send(db: Session, rep: ScheduledReport, settings: Settings | None = None, *,
         subject = f"[{load_brand().org_name}] {rep.name} ({start:%d/%m/%Y} a {end:%d/%m/%Y})"
         text = f"{rep.name}\nPeríodo: {start:%d/%m/%Y} a {end:%d/%m/%Y}\nO arquivo está em anexo."
         link = f"{settings.public_url.rstrip('/')}/#relatorios" if getattr(settings, "public_url", None) else None
+        try:
+            data = summary_data(db, rep, start, end)
+        except Exception:  # noqa: BLE001 - o resumo é cortesia; o anexo é o que vale
+            log.exception("Resumo do relatório agendado %s", rep.id)
+            data = None
+        html = _html(rep, start, end, link, filename=filename, size=len(content), data=data)
+        if data:
+            c = data["cur"]
+            text += f"\nPáginas: {_num(c['pages'])} · Custo: {_money(c['cost'])} · Trabalhos: {_num(c['jobs'])}"
         for to in [r.strip() for r in rep.recipients.split(",") if r.strip()]:
-            mailer.send_mail(settings, to, subject, _html(rep, start, end, link), text, [(filename, content, mime)])
+            mailer.send_mail(settings, to, subject, html, text, [(filename, content, mime)])
         status = f"Enviado ({start:%d/%m} a {end:%d/%m})"
     except Exception as exc:  # noqa: BLE001 - registra e segue para os demais
         log.warning("Falha no relatório agendado %s: %s", rep.id, exc)
