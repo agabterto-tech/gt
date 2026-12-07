@@ -188,3 +188,21 @@ Menu *Chamados*. Cadastre o fornecedor do contrato (ex.: Futura Digital) com o *
 - Cada chamado recebe um protocolo interno (`CH-2026-00001`) e vai por e-mail ao fornecedor no padrão Unimed, com série, patrimônio, local, IP, níveis de insumo lidos por SNMP e contato no local. Sem e-mail do fornecedor ou sem SMTP, o chamado fica registrado só no Bilhetador e pode ser enviado depois.
 - Acompanhamento: situação (aberto, enviado, em atendimento, resolvido, cancelado), protocolo do fornecedor, comentários e linha do tempo. Indicadores de chamados em aberto, urgentes, SLA estourado e tempo médio até resolver; exportação em PDF, Excel e CSV.
 - Permissão *Abrir chamados e pedidos de insumo* (incluída no perfil Operador). O Bilhetador não acessa o portal do fornecedor: o botão *Portal do fornecedor* só abre o site.
+
+### Integração com o portal da Futura Digital
+
+Em **Chamados › Portal da Futura**, cadastre o login de cada sede (o mesmo usuário e senha do site
+futuradigitalsc.com.br). A senha fica criptografada no banco com chave derivada da `BILHETADOR_SECRET_KEY`
+e nunca volta para a tela. O Bilhetador então, com a sessão de cada sede:
+
+- **Equipamentos:** importa a lista "Meus Equipamentos" e liga cada um à impressora pelo nº de série
+  (ou manualmente, na lista de equipamentos da sede).
+- **Toner:** o pedido de insumo de uma impressora ligada sai direto pelo portal, com o contador atual
+  que o portal exige. Sem contador, ou se o portal recusar, o pedido segue por e-mail.
+- **Leitura:** envia a leitura mensal dos contadores (referência do mês atual).
+- **Ordens de serviço:** lê "Minhas Ordens de Serviço" a cada `BILHETADOR_PORTAL_SYNC_MINUTES` (padrão 30;
+  0 = só manual). Um chamado cujo protocolo do fornecedor é o nº da OS passa para "Em atendimento" e
+  "Resolvido" sozinho, conforme a OS anda no portal.
+
+A integração usa as mesmas páginas e os mesmos handlers que o navegador usa. Se a Futura mudar o site, a
+sincronização mostra "Falha" no painel e os pedidos voltam a sair por e-mail, sem perder nada.

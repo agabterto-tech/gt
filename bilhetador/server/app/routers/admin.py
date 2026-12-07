@@ -225,6 +225,11 @@ AUDIT_LABELS = {
     "chamado_reenviado": "Chamado reenviado ao fornecedor",
     "fornecedor_salvo": "Fornecedor salvo",
     "fornecedor_excluido": "Fornecedor excluído",
+    "portal_acesso_salvo": "Login do portal do fornecedor salvo",
+    "portal_acesso_excluido": "Login do portal do fornecedor excluído",
+    "portal_sincronizado": "Portal do fornecedor sincronizado",
+    "portal_vinculo": "Equipamento do portal vinculado",
+    "portal_leitura": "Leitura enviada ao portal",
     "smtp_removido": "Servidor de e-mail removido",
     "smtp_testado": "Teste do servidor de e-mail",
 }

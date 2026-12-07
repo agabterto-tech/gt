@@ -62,6 +62,7 @@ class TicketIn(BaseModel):
     contact_phone: str | None = Field(default=None, max_length=64)
     cc: str | None = Field(default=None, max_length=512)
     alert_key: str | None = Field(default=None, max_length=190)
+    meter: int | None = Field(default=None, ge=1, le=999_999)
     send_email: bool = True
 
     @field_validator("cc")
@@ -74,6 +75,10 @@ class TicketUpdate(BaseModel):
     status: Literal["aberto", "enviado", "em_atendimento", "resolvido", "cancelado"] | None = None
     vendor_ref: str | None = Field(default=None, max_length=64)
     comment: str | None = Field(default=None, max_length=1000)
+
+
+class PortalRetry(BaseModel):
+    meter: int | None = Field(default=None, ge=1, le=999_999)
 
 
 def _vendor_out(v: Vendor, open_count: int = 0) -> dict:
@@ -219,8 +224,7 @@ def open_ticket(body: TicketIn, db: Session = Depends(get_db), who: Principal = 
     db.add(t)
     db.flush()
     svc.event(db, t, who.username, "aberto", f"{svc.KIND_LABEL[t.kind]}: {t.title}")
-    if body.send_email:
-        svc.send(db, t, who.username, extra_cc=svc.split_emails(body.cc))
+    svc.dispatch(db, t, who.username, email=body.send_email, extra_cc=svc.split_emails(body.cc))
     audit(db, who, "chamado_aberto", f"{svc.protocol(t)} {t.title}"[:500])
     db.commit()
     return svc.out(db, t, detail=True)
@@ -252,6 +256,23 @@ def update_ticket(tid: int, body: TicketUpdate, db: Session = Depends(get_db), w
     if not changes:
         raise HTTPException(422, "Nada para alterar")
     audit(db, who, "chamado_atualizado", f"{svc.protocol(t)}: {', '.join(changes)}")
+    db.commit()
+    return svc.out(db, t, detail=True)
+
+
+@router.post("/tickets/{tid}/portal")
+def portal_ticket(tid: int, body: PortalRetry, db: Session = Depends(get_db), who: Principal = Depends(require("abrir_chamados"))) -> dict:
+    from app.services import vendor_portal
+
+    t = db.get(ServiceTicket, tid)
+    if t is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Chamado não encontrado")
+    if body.meter:
+        t.meter = body.meter
+    result = vendor_portal.submit_ticket(db, t, who.username)
+    if result is None:
+        raise HTTPException(422, "Esta impressora não está ligada a um equipamento do portal, ou o tipo de chamado ainda não sai pelo portal")
+    audit(db, who, "chamado_reenviado", f"{svc.protocol(t)} (portal): {result.message}"[:500])
     db.commit()
     return svc.out(db, t, detail=True)
 
