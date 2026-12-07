@@ -76,9 +76,18 @@ def _link_printers(db: Session, acc: PortalAccount, items: list[PortalEquipment]
         e.printer_id = p.id if p else None
         if p:
             linked += 1
-            if p.vendor_id is None and acc.vendor_id:
-                p.vendor_id = acc.vendor_id
+            fill_printer(p, e, acc)
     return linked
+
+
+def fill_printer(p: Printer, e: PortalEquipment, acc: PortalAccount | None) -> None:
+    """Completa na impressora o que só o portal sabe (sem sobrescrever o que já foi cadastrado)."""
+    if not p.serial_number:
+        p.serial_number = e.serial
+    if not p.asset_tag and e.asset_tag:
+        p.asset_tag = e.asset_tag
+    if p.vendor_id is None and acc and acc.vendor_id:
+        p.vendor_id = acc.vendor_id
 
 
 def _apply_orders(db: Session, acc: PortalAccount, orders: list[futura.Order], now: datetime) -> list[str]:
@@ -120,10 +129,15 @@ def sync(db: Session, acc: PortalAccount, settings: Settings | None = None) -> s
     """Lê equipamentos e OS da sede. Nunca levanta exceção: o resultado fica em last_status."""
     now = datetime.now(UTC)
     acc.last_sync_at = now
+    info: dict[int, futura.EquipmentInfo] = {}
     try:
         with client(acc, settings) as c:
             eqs = c.equipments()
             orders = c.orders()
+            try:  # patrimônio e cor vêm do formulário de Nova OS; se falhar, segue sem eles
+                info = c.equipment_info()
+            except futura.PortalError as exc:
+                log.info("Portal %s: sem dados do formulário de OS (%s)", acc.label, exc)
     except futura.PortalError as exc:
         acc.last_status = f"Falha: {exc}"[:255]
         log.warning("Portal %s: %s", acc.label, exc)
@@ -137,6 +151,8 @@ def sync(db: Session, acc: PortalAccount, settings: Settings | None = None) -> s
             row = PortalEquipment(account_id=acc.id, remote_id=e.remote_id)
             db.add(row)
         row.serial, row.brand, row.model, row.location = e.serial[:64], e.brand[:64], e.model[:128], e.location[:255]
+        if e.remote_id in info:
+            row.asset_tag, row.is_color = (info[e.remote_id].asset_tag or "")[:64] or None, info[e.remote_id].color
         row.seen_at, row.gone = now, False
         seen.append(row)
     for row in current.values():
@@ -203,9 +219,11 @@ def submit_ticket(db: Session, t: ServiceTicket, actor: str, settings: Settings 
     from app.services import tickets as tsvc
 
     link = link_for(db, t.printer_id)
-    if link is None or t.kind != "insumo":
+    if link is None:
         return None
     eq, acc = link
+    if t.kind == "manutencao":
+        return _open_order(db, t, actor, eq, acc, settings)
     if not t.meter:
         msg = "Portal: falta o contador atual do equipamento; seguiu por e-mail"
         t.portal_status = msg
@@ -233,6 +251,56 @@ def submit_ticket(db: Session, t: ServiceTicket, actor: str, settings: Settings 
     return PortalResult(True, msg)
 
 
+def _fail(db: Session, t: ServiceTicket, actor: str, msg: str) -> PortalResult:
+    from app.services import tickets as tsvc
+
+    t.portal_status = msg[:255]
+    tsvc.event(db, t, actor, "portal", msg)
+    return PortalResult(False, msg[:255])
+
+
+def _open_order(db: Session, t: ServiceTicket, actor: str, eq: PortalEquipment, acc: PortalAccount,
+                settings: Settings | None) -> PortalResult:
+    from app.services import tickets as tsvc
+
+    if t.vendor_ref:
+        return PortalResult(False, f"Chamado já tem a OS {t.vendor_ref}")
+    if not acc.requester_email:
+        return _fail(db, t, actor, f"Portal: cadastre o e-mail do solicitante no login {acc.label}; seguiu por e-mail")
+    proto = tsvc.protocol(t)
+    defect = t.title + (f"\n\n{t.description}" if t.description else "")
+    contact = " · ".join(x for x in (t.contact_name, t.contact_phone) if x)
+    defect += f"\n\nProtocolo interno: {proto}" + (f"\nContato no local: {contact}" if contact else "")
+    if t.priority == "urgente":
+        defect = "URGENTE. " + defect
+    try:
+        with client(acc, settings) as c:
+            before = {o.number for o in c.orders()}
+            answer = c.open_order(eq.remote_id, requester=t.contact_name or t.opened_by, email=acc.requester_email,
+                                  defect=defect, code=t.error_code or "", pb=t.meter or 0)
+            number = next((answer.get(k) for k in ("os_id", "ordem_id", "numero", "id", "os") if str(answer.get(k) or "").isdigit()), None)
+            if number is None:
+                news = [o for o in c.orders() if o.number not in before and o.equipment_id == eq.remote_id]
+                number = max((o.number for o in news), default=None)
+    except futura.PortalError as exc:
+        log.warning("OS do chamado %s no portal falhou: %s", t.id, exc)
+        return _fail(db, t, actor, f"Portal ({acc.label}) recusou a OS: {exc}")
+    t.sent_at = datetime.now(UTC)
+    if t.status == "aberto":
+        t.status = "enviado"
+    if t.vendor_id is None:
+        t.vendor_id = acc.vendor_id
+    if number:
+        t.vendor_ref = str(number)
+    msg = (f"OS {number} aberta no portal" if number else "OS aberta no portal (número ainda não lido)") + \
+        f" ({acc.label}, N/S {eq.serial})."
+    t.portal_status = msg[:255]
+    tsvc.event(db, t, actor, "portal", msg)
+    if number:
+        tsvc.event(db, t, "portal", "protocolo", f"Protocolo do fornecedor: {number}")
+    return PortalResult(True, msg)
+
+
 def send_reading(db: Session, eq: PortalEquipment, values: dict, settings: Settings | None = None) -> str:
     acc = db.get(PortalAccount, eq.account_id)
     if acc is None or not acc.active:
@@ -246,7 +314,7 @@ def account_out(db: Session, acc: PortalAccount) -> dict:
     v = db.get(Vendor, acc.vendor_id) if acc.vendor_id else None
     running = db.scalars(select(PortalOrder.id).where(PortalOrder.account_id == acc.id, PortalOrder.status == "andamento")).all()
     return {"id": acc.id, "label": acc.label, "vendor_id": acc.vendor_id, "vendor": v.name if v else None,
-            "base_url": acc.base_url, "username": acc.username, "has_password": bool(acc.password_enc),
+            "base_url": acc.base_url, "username": acc.username, "requester_email": acc.requester_email, "has_password": bool(acc.password_enc),
             "active": acc.active, "last_sync_at": acc.last_sync_at, "last_ok_at": acc.last_ok_at,
             "last_status": acc.last_status, "equipment": len(eqs), "linked": sum(e.printer_id is not None for e in eqs),
             "orders_running": len(running), "updated_by": acc.updated_by, "updated_at": acc.updated_at}

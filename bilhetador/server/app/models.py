@@ -520,6 +520,7 @@ class ServiceTicket(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(128))
     # Integração com o portal do fornecedor: contador informado e resultado do envio pelo portal
     meter: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(String(40))  # código mostrado no painel da impressora
     portal_status: Mapped[str | None] = mapped_column(String(255))
 
 
@@ -547,6 +548,7 @@ class PortalAccount(Base):
     base_url: Mapped[str] = mapped_column(String(255))
     username: Mapped[str] = mapped_column(String(255))
     password_enc: Mapped[str] = mapped_column(Text)
+    requester_email: Mapped[str | None] = mapped_column(String(255))  # e-mail do solicitante nas OS abertas pelo Bilhetador
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -568,6 +570,8 @@ class PortalEquipment(Base):
     brand: Mapped[str | None] = mapped_column(String(64))
     model: Mapped[str | None] = mapped_column(String(128))
     location: Mapped[str | None] = mapped_column(String(255))
+    asset_tag: Mapped[str | None] = mapped_column(String(64))
+    is_color: Mapped[bool] = mapped_column(Boolean, default=False)
     printer_id: Mapped[int | None] = mapped_column(Integer, index=True)
     link_manual: Mapped[bool] = mapped_column(Boolean, default=False)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

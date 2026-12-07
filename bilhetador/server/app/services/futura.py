@@ -27,6 +27,8 @@ ORDERS = "/cliente/ordens.php"
 LOGIN = "/login.php"
 TONER_HANDLER = "/handlers/solicitar_toner.php"
 READING_HANDLER = "/handlers/adicionar_leitura.php"
+NEW_ORDER = "/cliente/ordem_add.php"
+NEW_ORDER_JS = "/cliente/js/ordem_add.js"
 
 MONTHS = ("Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto",
           "Setembro", "Outubro", "Novembro", "Dezembro")
@@ -167,6 +169,40 @@ def _status(text: str, classes: list[str]) -> str:
     if "abert" in t or "nova" in t or "aguard" in t:
         return "aberta"
     return "outro"
+
+
+@dataclass(frozen=True)
+class EquipmentInfo:
+    remote_id: int
+    serial: str | None
+    asset_tag: str | None
+    color: bool
+
+
+_OPTION = re.compile(r"<option\s+value=\"(\d+)\"([^>]*)>(.*?)</option>", re.S | re.I)
+
+
+def parse_order_form(html: str) -> dict[int, EquipmentInfo]:
+    """Do <select id="mult_id"> da Nova OS: nº de série, patrimônio e se é colorida, por equipamento."""
+    out = {}
+    for rid, attrs, text in _OPTION.findall(html):
+        text = " ".join(unescape(re.sub(r"<[^>]+>", " ", text)).split())
+        sn = re.search(r"S/N:\s*([^\s–—]+)", text)
+        pat = re.search(r"Pat:\s*([^\s)]+)", text)
+        color = re.search(r'data-colorida="(\d)"', attrs)
+        out[int(rid)] = EquipmentInfo(int(rid), sn.group(1) if sn else None, pat.group(1) if pat else None,
+                                      bool(color and color.group(1) == "1"))
+    return out
+
+
+def order_handler(js: str) -> str:
+    """URL para onde o script da Nova OS envia o formulário (fetch ou $.ajax)."""
+    urls = re.findall(r"fetch\(\s*['\"`]([^'\"`]+)['\"`]", js) + re.findall(r"url\s*:\s*['\"`]([^'\"`]+)['\"`]", js)
+    urls = [u for u in urls if u.endswith(".php") or ".php?" in u]
+    best = next((u for u in urls if re.search(r"ordem|os_|_os|servico", u, re.I)), urls[0] if urls else None)
+    if not best:
+        raise PortalError("Não encontrei para onde o portal envia a Nova OS")
+    return best
 
 
 def parse_orders(html: str) -> list[Order]:
@@ -344,6 +380,29 @@ class FuturaClient:
         if not j.get("success"):
             raise PortalError(unescape(str(j.get("message") or "O portal não registrou a solicitação")))
         return unescape(str(j.get("message") or "Solicitação de toner registrada no portal"))
+
+    def equipment_info(self) -> dict[int, EquipmentInfo]:
+        return parse_order_form(self._page(NEW_ORDER))
+
+    def open_order(self, remote_id: int, *, requester: str, email: str, defect: str, code: str = "",
+                   pb: int = 0, mono: int = 0, cor: int = 0) -> dict:
+        """Abre uma OS como o formulário "Nova Ordem de Serviço" do portal. Retorna a resposta JSON."""
+        if not defect.strip() or not requester.strip() or not email.strip():
+            raise PortalError("Solicitante, e-mail e defeito são obrigatórios no portal")
+        form = self._page(f"{NEW_ORDER}?mult={remote_id}")
+        if remote_id not in parse_order_form(form):
+            raise PortalError(f"Equipamento {remote_id} não aparece no formulário de OS desta sede")
+        handler = order_handler(self._get(NEW_ORDER_JS).text)
+        url = urljoin(self.base + NEW_ORDER, handler)
+        if urlparse(url).netloc != urlparse(self.base).netloc:
+            raise PortalError("Envio da OS aponta para outro site; abortado")
+        data = {"mult_id": remote_id, "os_solicitante": requester.strip()[:120], "os_solicitante_email": email.strip(),
+                "os_codigo": code.strip()[:40], "os_numeradorPb": max(pb, 0), "os_numeradorMono": max(mono, 0),
+                "os_numeradorCor": max(cor, 0), "os_defeito": defect.strip()}
+        j = self._post_handler(urlparse(url).path, data, f"{NEW_ORDER}?mult={remote_id}")
+        if not j.get("success", j.get("ok")):
+            raise PortalError(unescape(str(j.get("message") or j.get("erro") or "O portal não registrou a OS")))
+        return j
 
     def add_reading(self, remote_id: int, *, pb: int = 0, mono: int = 0, cor: int = 0, scanpb: int = 0, scancor: int = 0,
                     when: datetime | None = None) -> str:

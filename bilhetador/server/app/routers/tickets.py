@@ -63,6 +63,7 @@ class TicketIn(BaseModel):
     cc: str | None = Field(default=None, max_length=512)
     alert_key: str | None = Field(default=None, max_length=190)
     meter: int | None = Field(default=None, ge=1, le=999_999)
+    error_code: str | None = Field(default=None, max_length=40)
     send_email: bool = True
 
     @field_validator("cc")
@@ -271,7 +272,7 @@ def portal_ticket(tid: int, body: PortalRetry, db: Session = Depends(get_db), wh
         t.meter = body.meter
     result = vendor_portal.submit_ticket(db, t, who.username)
     if result is None:
-        raise HTTPException(422, "Esta impressora não está ligada a um equipamento do portal, ou o tipo de chamado ainda não sai pelo portal")
+        raise HTTPException(422, "Esta impressora não está ligada a um equipamento do portal, ou o chamado já tem OS")
     audit(db, who, "chamado_reenviado", f"{svc.protocol(t)} (portal): {result.message}"[:500])
     db.commit()
     return svc.out(db, t, detail=True)

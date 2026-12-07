@@ -1030,6 +1030,7 @@ async function viewSupplies() {
 const TICKET_STATUS = { aberto: "Aberto", enviado: "Enviado", em_atendimento: "Em atendimento", resolvido: "Resolvido", cancelado: "Cancelado" };
 const TICKET_PILL = { aberto: "sev-atencao", enviado: "neutral", em_atendimento: "online", resolvido: "sev-ok", cancelado: "sev-desconhecido" };
 const TICKET_KIND = { manutencao: "Manutenção", insumo: "Insumo" };
+const portalOk = (msg) => /registrado no portal|aberta no portal/.test(msg || "");
 const ticketPill = (t) => pill(TICKET_PILL[t.status] || "neutral", TICKET_STATUS[t.status] || t.status);
 const hoursText = (hrs) => (hrs == null ? "—" : hrs < 1 ? `${Math.round(hrs * 60)} min` : hrs < 48 ? `${fmtNum1.format(hrs)} h` : `${fmtNum1.format(hrs / 24)} dias`);
 
@@ -1054,8 +1055,11 @@ async function ticketDialog(pre = {}, onDone) {
   const supplyList = h("datalist", { id: "ticket-supplies" });
   const qty = h("input", { type: "number", min: 1, max: 999, value: pre.quantity || 1 });
   const meter = h("input", { type: "number", min: 1, max: 999999, placeholder: "Ex.: 45210" });
-  const meterBox = h("label", {}, "Contador atual do equipamento", meter,
-    h("small", { class: "hint" }, "O portal da Futura exige o contador de páginas atual (no painel da impressora ou na página de configuração)."));
+  const meterLabel = h("span", {}, "Contador atual do equipamento");
+  const meterHint = h("small", { class: "hint" });
+  const meterBox = h("label", {}, meterLabel, meter, meterHint);
+  const code = h("input", { maxlength: 40, placeholder: "Ex.: SC542, J-0711" });
+  const codeBox = h("label", {}, "Código no painel da impressora", code, h("small", { class: "hint" }, "Opcional. Ajuda o técnico a vir com a peça certa."));
   const portalHint = h("p", { class: "portal-hint", hidden: true });
   const contact = h("input", { maxlength: 128, value: state.me?.display_name || "", placeholder: "Quem recebe o técnico" });
   const phone = h("input", { maxlength: 64, placeholder: "Ramal ou celular" });
@@ -1065,11 +1069,16 @@ async function ticketDialog(pre = {}, onDone) {
   const showKind = () => {
     supplyBox.hidden = kind.value !== "insumo";
     const eq = portalOf(printer.value);
-    meterBox.hidden = !(eq && kind.value === "insumo");
+    const ins = kind.value === "insumo";
+    codeBox.hidden = ins;
+    meterBox.hidden = !eq;
+    meterLabel.textContent = ins ? "Contador atual do equipamento" : "Numerador P&B (opcional)";
+    meterHint.textContent = ins ? "O portal da Futura exige o contador de páginas atual (no painel da impressora ou na página de configuração)."
+      : "Vai junto na OS do portal, se informado.";
     portalHint.hidden = !eq;
-    portalHint.textContent = !eq ? "" : kind.value === "insumo"
+    portalHint.textContent = !eq ? "" : ins
       ? `Vai direto pelo portal da Futura (${eq.account}, N/S ${eq.serial}). Sem contador, segue por e-mail.`
-      : `Equipamento no portal da Futura (${eq.account}, N/S ${eq.serial}). A abertura de OS pelo portal ainda segue por e-mail.`;
+      : `Abre a OS direto no portal da Futura (${eq.account}, N/S ${eq.serial}${eq.asset_tag ? ", patr. " + eq.asset_tag : ""}). O nº da OS volta para o chamado.`;
   };
   const showVendor = () => {
     const p = printers.find((x) => String(x.id) === printer.value);
@@ -1091,9 +1100,10 @@ async function ticketDialog(pre = {}, onDone) {
         priority: priority.value, title: title.value.trim(), description: desc.value.trim() || null,
         supply_name: kind.value === "insumo" ? supply.value.trim() || null : null, quantity: kind.value === "insumo" ? Number(qty.value) || 1 : null,
         contact_name: contact.value.trim() || null, contact_phone: phone.value.trim() || null, cc: cc.value.trim() || null,
-        alert_key: pre.alert_key || null, meter: !meterBox.hidden && meter.value ? Number(meter.value) : null, send_email: sendMail.checked } });
+        alert_key: pre.alert_key || null, meter: !meterBox.hidden && meter.value ? Number(meter.value) : null,
+        error_code: !codeBox.hidden ? code.value.trim() || null : null, send_email: sendMail.checked } });
       dlg.close();
-      const viaPortal = /registrado no portal/.test(t.portal_status || "");
+      const viaPortal = portalOk(t.portal_status);
       const msg = viaPortal ? t.portal_status : [t.portal_status, t.email_status].filter(Boolean).join(" ");
       toast(`${t.protocol} aberto. ${msg}`, !viaPortal && /Falha|não configurado|Sem e-mail|recusou/.test(msg));
       onDone?.(); ticketDetail(t.id);
@@ -1102,7 +1112,7 @@ async function ticketDialog(pre = {}, onDone) {
     h("h2", {}, "Abrir chamado ao fornecedor"),
     h("div", { class: "form-grid" }, field("Tipo", kind), field("Prioridade", priority)),
     field("Impressora", printer), field("Fornecedor", vendor), vendorHint, portalHint,
-    field("Assunto", title), supplyBox, meterBox, supplyList, field("Descrição", desc),
+    field("Assunto", title), supplyBox, h("div", { class: "form-grid" }, codeBox, meterBox), supplyList, field("Descrição", desc),
     h("div", { class: "form-grid" }, field("Contato no local", contact), field("Telefone", phone)),
     field("Copiar também para", cc, "Opcional. Separe vários por vírgula."),
     h("label", { class: "check" }, sendMail, h("span", {}, "Enviar e-mail ao fornecedor agora",
@@ -1136,11 +1146,13 @@ async function ticketDetail(id) {
   };
   const EV = { aberto: "Abertura", email: "E-mail", situacao: "Situação", comentario: "Comentário", protocolo: "Protocolo", portal: "Portal" };
   const viaPortal = () => openModal(`Enviar ${t.protocol} pelo portal`, [
-    { name: "meter", label: "Contador atual do equipamento", type: "number", min: 1, value: t.meter, required: true,
-      hint: `Pedido de ${t.supply_name || "toner"} para o N/S ${t.portal.serial} (${t.portal.account}).` },
+    { name: "meter", label: t.kind === "insumo" ? "Contador atual do equipamento" : "Numerador P&B (opcional)", type: "number", min: 1,
+      value: t.meter, required: t.kind === "insumo",
+      hint: t.kind === "insumo" ? `Pedido de ${t.supply_name || "toner"} para o N/S ${t.portal.serial} (${t.portal.account}).`
+        : `Abre uma OS no portal para o N/S ${t.portal.serial} (${t.portal.account}) com o assunto e a descrição do chamado.` },
   ], { submit: "Enviar pelo portal", onSubmit: async (v) => {
     const r = await api(`/api/v1/tickets/${id}/portal`, { method: "POST", body: { meter: v.meter } });
-    toast(r.portal_status, !/registrado no portal/.test(r.portal_status || "")); refresh();
+    toast(r.portal_status, !portalOk(r.portal_status)); refresh();
   } });
   const open = !["resolvido", "cancelado"].includes(t.status);
   dlg = sheet(`${t.kind_label} · ${t.protocol}`, t.title,
@@ -1150,7 +1162,7 @@ async function ticketDetail(id) {
       stat(open ? "Aberto há" : "Tempo total", hoursText(t.hours_open), t.sla_hours ? `SLA do contrato: ${t.sla_hours} h` : "SLA não informado", t.sla_breached && open ? "bad" : ""),
       stat("Fornecedor", t.vendor || "—", t.vendor_ref ? `protocolo ${t.vendor_ref}` : "sem protocolo do fornecedor"),
       stat("Impressora", t.printer || "—", [t.serial_number && `série ${t.serial_number}`, t.asset_tag && `patr. ${t.asset_tag}`].filter(Boolean).join(" · ") || t.location || ""),
-      t.portal ? stat("Portal Futura", /registrado no portal/.test(t.portal_status || "") ? "pedido registrado"
+      t.portal ? stat("Portal Futura", portalOk(t.portal_status) ? (t.kind === "insumo" ? "pedido registrado" : `OS ${t.vendor_ref || "aberta"}`)
         : t.kind === "manutencao" ? (t.vendor_ref ? `OS ${t.vendor_ref}` : "OS por e-mail") : "não enviado",
         t.portal_status || `${t.portal.account} · N/S ${t.portal.serial}`, /recusou|falta/.test(t.portal_status || "") ? "bad" : "") : null,
       stat("E-mail", t.sent_at && t.email_status ? ago(t.sent_at) : "não enviado", t.email_status || "")),
@@ -1159,7 +1171,7 @@ async function ticketDetail(id) {
     h("div", { class: "toolbar sheet-actions" },
       manage && open ? h("button", { class: "btn primary sm", onclick: update }, "Atualizar situação") : null,
       manage && !open ? h("button", { class: "btn sm", onclick: update }, "Reabrir / comentar") : null,
-      manage && open && t.portal && t.kind === "insumo" && !/registrado no portal/.test(t.portal_status || "")
+      manage && open && t.portal && !portalOk(t.portal_status) && !(t.kind === "manutencao" && t.vendor_ref)
         ? h("button", { class: "btn primary sm", onclick: viaPortal }, "Enviar pelo portal") : null,
       manage ? h("button", { class: "btn sm", onclick: resend }, t.email_status ? "Reenviar e-mail" : "Enviar e-mail") : null,
       t.portal ? h("a", { class: "btn sm", href: t.portal.url, target: "_blank", rel: "noopener noreferrer" }, "OS no portal ↗") : null,
@@ -1215,6 +1227,8 @@ function portalAccountEditor(a, vendors, onDone) {
     { name: "username", label: "Usuário do portal", value: a?.username, required: true, max: 255 },
     { name: "password", label: "Senha do portal", type: "password", required: !a, max: 255,
       hint: a ? "Deixe em branco para manter a senha atual." : "Fica criptografada no banco e nunca é exibida." },
+    { name: "requester_email", label: "E-mail do solicitante nas OS", type: "email", value: a?.requester_email, max: 255,
+      placeholder: "suporte@unimedsaocarlos.com.br", hint: "O portal exige um e-mail em toda OS. Sem ele, as OS seguem por e-mail." },
     { name: "base_url", label: "Endereço do portal", value: a?.base_url || "https://www.futuradigitalsc.com.br", required: true, max: 255 },
     { name: "active", label: "Ativo (sincroniza automaticamente)", type: "checkbox", value: a ? a.active : true },
   ], { intro: "Use o mesmo usuário e senha com que a sede entra no site da Futura.", onSubmit: async (v) => {
@@ -1256,7 +1270,7 @@ async function portalEquipment(acc) {
     pill("online", `${eqs.filter((e) => e.printer_id).length} ligados a impressoras`)),
     h("p", { class: "muted" }, "Cada equipamento do portal é ligado à impressora do Bilhetador pelo nº de série. Se a série não estiver cadastrada, escolha a impressora aqui."),
     table([
-      { t: "N/S", v: (e) => h("strong", {}, e.serial) },
+      { t: "N/S", v: (e) => h("div", {}, h("strong", {}, e.serial), h("div", { class: "muted small" }, [e.asset_tag && `patr. ${e.asset_tag}`, e.is_color && "colorida"].filter(Boolean).join(" · "))) },
       { t: "Equipamento", v: (e) => h("div", {}, `${e.brand || ""} ${e.model || ""}`.trim(), h("div", { class: "muted small" }, e.location || "")) },
       { t: "Impressora no Bilhetador", v: linker },
       { t: "", cls: "actions", v: (e) => h("div", { class: "toolbar" },

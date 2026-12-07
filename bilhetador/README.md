@@ -199,6 +199,10 @@ e nunca volta para a tela. O Bilhetador então, com a sessão de cada sede:
   (ou manualmente, na lista de equipamentos da sede).
 - **Toner:** o pedido de insumo de uma impressora ligada sai direto pelo portal, com o contador atual
   que o portal exige. Sem contador, ou se o portal recusar, o pedido segue por e-mail.
+- **Manutenção:** o chamado de manutenção abre a OS no portal (formulário "Nova Ordem de Serviço") com assunto,
+  descrição, código do painel, contador e o protocolo interno. O nº da OS volta para o chamado. Exige o
+  "e-mail do solicitante" no login da sede; sem ele, ou se o portal recusar, segue por e-mail.
+- **Patrimônio:** é lido do portal e preenchido na impressora quando ainda não está cadastrado.
 - **Leitura:** envia a leitura mensal dos contadores (referência do mês atual).
 - **Ordens de serviço:** lê "Minhas Ordens de Serviço" a cada `BILHETADOR_PORTAL_SYNC_MINUTES` (padrão 30;
   0 = só manual). Um chamado cujo protocolo do fornecedor é o nº da OS passa para "Em atendimento" e

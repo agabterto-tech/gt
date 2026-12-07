@@ -8,9 +8,23 @@ from app.models import PortalAccount
 from app.services import futura, vendor_portal
 from tests.test_tickets import _setup
 
-LOGIN_PAGE = """<html><body><form method="post" action="/handlers/login.php">
-<input type="hidden" name="csrf" value="tok123"><input type="email" name="email"><input type="password" name="senha">
-<button>Entrar</button></form></body></html>"""
+# Mesma estrutura da página real (usuario/senha para /handlers/processoLogin.php)
+LOGIN_PAGE = """<html><body><form action="/handlers/processoLogin.php" method="POST">
+<div class="form-floating"><input type="text" class="form-control" id="usuario" name="usuario" required></div>
+<div class="form-floating"><input type="password" class="form-control" id="senha" name="senha" required>
+<button type="button" id="togglePassword"></button></div><button type="submit">Entrar</button></form></body></html>"""
+
+NEW_ORDER_PAGE = """<form id="formNovaOS"><select class="form-select" id="mult_id" name="mult_id" required>
+<option value="">Selecione uma multifuncional...</option>
+<option value="2121"  data-colorida="0">
+    Ricoh IM 430  (TI - Sistemas)  (S/N: abc-123 &ndash; Pat: 1711)  </option>
+<option value="2571"  data-colorida="1">Ricoh P 311 (Marketing) (S/N: ZZZ999 – Pat: 2141)</option>
+</select><textarea name="os_defeito"></textarea></form>"""
+
+NEW_ORDER_JS = """document.getElementById('formNovaOS').addEventListener('submit', function(){
+  const fd = new FormData(this);
+  fetch('/handlers/salvar_ordem.php', { method: 'POST', body: fd }).then(r => r.json());
+});"""
 
 EQUIP_PAGE = """<html><body><table class="table" id="tableEquipamentos"><thead><tr><th>N/S</th><th>Marca</th><th>Modelo</th>
 <th>Localização</th><th>Ações</th></tr></thead><tbody>
@@ -36,16 +50,20 @@ class FakePortal:
         self.toner: list[dict] = []
         self.readings: list[dict] = []
         self.logins = 0
+        self.new_orders: list[dict] = []
+        self.orders_html = ORDERS_PAGE
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         logged = "sess=ok" in req.headers.get("cookie", "")
         path = req.url.path
         if path == "/login.php":
             return httpx.Response(200, html=LOGIN_PAGE)
-        if path == "/handlers/login.php":
+        if path == "/handlers/processoLogin.php":
             form = {k: v[0] for k, v in parse_qs(req.content.decode()).items()}
             self.logins += 1
-            if form.get("senha") == self.password and form.get("csrf") == "tok123" and form.get("email") == "ti@sede":
+            if path != "/handlers/processoLogin.php":
+                return httpx.Response(404)
+            if form.get("senha") == self.password and form.get("usuario") == "ti@sede":
                 return httpx.Response(302, headers={"location": "/cliente/index.php", "set-cookie": "sess=ok; Path=/"})
             return httpx.Response(302, headers={"location": "/login.php?erro=1"})
         if not logged:
@@ -55,11 +73,22 @@ class FakePortal:
         if path == "/cliente/multifuncionais.php":
             return httpx.Response(200, html=EQUIP_PAGE)
         if path == "/cliente/ordens.php":
-            return httpx.Response(200, html=ORDERS_PAGE)
+            return httpx.Response(200, html=self.orders_html)
+        if path == "/cliente/ordem_add.php":
+            return httpx.Response(200, html=NEW_ORDER_PAGE)
+        if path == "/cliente/js/ordem_add.js":
+            return httpx.Response(200, text=NEW_ORDER_JS, headers={"content-type": "application/javascript"})
         form = {k: v[0] for k, v in parse_qs(req.content.decode()).items()}
         if path == "/handlers/solicitar_toner.php":
             self.toner.append(form)
             return httpx.Response(200, json={"success": True})
+        if path == "/handlers/salvar_ordem.php":
+            self.new_orders.append(form)
+            row = ('<tr><td><span class="badge"><i class="fa-solid fa-circle-plus"></i>Aberta</span></td><td><strong>#18700</strong></td>'
+                   '<td>07/12/2026 às 09:00h</td><td>IM 430<small>(TI - Sistemas)</small></td>'
+                   '<td><a href="/cliente/ordem.php?id=18700&amp;mult=2121">V</a></td></tr>')
+            self.orders_html = ORDERS_PAGE.replace("<tbody>", "<tbody>" + row)
+            return httpx.Response(200, json={"success": True, "message": "Ordem registrada"})
         if path == "/handlers/adicionar_leitura.php":
             self.readings.append(form)
             return httpx.Response(200, json={"success": True})
@@ -80,7 +109,12 @@ def test_parsers_and_login_plan():
     assert orders[0].number == 18643 and orders[0].status == "andamento" and orders[0].equipment_id == 2121
     assert orders[0].location == "TI - Sistemas" and orders[0].created_at.hour == 18
     assert orders[1].status == "finalizada" and orders[1].location == "Marketing"
-    assert futura.login_plan(LOGIN_PAGE) == ("/handlers/login.php", {"csrf": "tok123"}, "email", "senha")
+    assert futura.login_plan(LOGIN_PAGE) == ("/handlers/processoLogin.php", {}, "usuario", "senha")
+    info = futura.parse_order_form(NEW_ORDER_PAGE)
+    assert info[2121] == futura.EquipmentInfo(2121, "abc-123", "1711", False) and info[2571].color and info[2571].asset_tag == "2141"
+    assert futura.order_handler(NEW_ORDER_JS) == "/handlers/salvar_ordem.php"
+    with pytest.raises(futura.PortalError):
+        futura.order_handler("console.log('nada')")
     js_login = """<input id="u" type="text"><input id="p" type="password"><script>
     const fd = new FormData(); fd.append('usuario', u.value); fd.append('senha', p.value);
     fetch('/handlers/login.php', {method:'POST', body: fd})</script>"""
@@ -131,7 +165,9 @@ def test_sync_links_by_serial_and_updates_ticket(admin, db, portal):
     assert r["last_status"].startswith("OK") and r["equipment"] == 2 and r["linked"] == 1 and r["orders_running"] == 1
     eq = admin.get("/api/v1/vendor-portal/equipment").json()
     linked = next(e for e in eq if e["serial"] == "abc-123")
-    assert linked["printer_id"] == pid and not linked["link_manual"]
+    assert linked["printer_id"] == pid and not linked["link_manual"] and linked["asset_tag"] == "1711"
+    # patrimônio já cadastrado na impressora não é sobrescrito
+    assert admin.get("/api/v1/printers").json()[0]["asset_tag"] == "PAT-77"
     t2 = admin.get(f"/api/v1/tickets/{t['id']}").json()
     assert t2["status"] == "em_atendimento" and any("OS 18643" in (e["note"] or "") for e in t2["events"])
     assert t2["portal"]["serial"] == "abc-123"
@@ -176,3 +212,28 @@ def test_scheduler_sync_due(admin, db, portal):
     first = vendor_portal.sync_due(db)
     assert len(first) == 1 and "OK" in first[0]
     assert vendor_portal.sync_due(db) == []  # dentro do intervalo
+
+
+def test_maintenance_opens_order_in_portal(admin, db, portal, monkeypatch):
+    pid, vendor = _setup(admin, db)
+    acc = _account(admin, vendor["id"])
+    admin.post(f"/api/v1/vendor-portal/accounts/{acc['id']}/sync")
+    sent = []
+    monkeypatch.setattr("app.services.mailer.smtp_configured", lambda s: True)
+    monkeypatch.setattr("app.services.mailer.send_mail", lambda *a, **k: sent.append(a))
+    body = {"kind": "manutencao", "printer_id": pid, "title": "Papel atolando", "description": "Bandeja 2",
+            "error_code": "J-0711", "meter": 50300, "contact_name": "Maria", "priority": "urgente"}
+    # sem e-mail do solicitante no login: segue por e-mail
+    t = admin.post("/api/v1/tickets", json=body).json()
+    assert "e-mail do solicitante" in t["portal_status"] and len(sent) == 1 and not portal.new_orders
+    admin.put(f"/api/v1/vendor-portal/accounts/{acc['id']}", json={"label": "Matriz", "username": "ti@sede", "base_url": "https://portal.test",
+                                                                 "requester_email": "Suporte@Unimed.test"})
+    t = admin.post("/api/v1/tickets", json=body).json()
+    assert len(sent) == 1, "não deve mandar e-mail quando a OS abriu no portal"
+    assert t["status"] == "enviado" and t["vendor_ref"] == "18700" and "OS 18700 aberta no portal" in t["portal_status"]
+    f = portal.new_orders[0]
+    assert f["mult_id"] == "2121" and f["os_solicitante"] == "Maria" and f["os_solicitante_email"] == "suporte@unimed.test"
+    assert f["os_codigo"] == "J-0711" and f["os_numeradorPb"] == "50300"
+    assert f["os_defeito"].startswith("URGENTE. Papel atolando") and t["protocol"] in f["os_defeito"]
+    # repetir não abre outra OS
+    assert admin.post(f"/api/v1/tickets/{t['id']}/portal", json={}).status_code == 200 and len(portal.new_orders) == 1

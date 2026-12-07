@@ -61,6 +61,10 @@ def render(db: Session, t: ServiceTicket, *, link: str | None = None) -> tuple[s
             .astimezone(_tz()).strftime("%d/%m/%Y às %H:%M"))]
     if t.kind == "insumo":
         req += [("Insumo", t.supply_name or "—"), ("Quantidade", str(t.quantity or 1))]
+    if t.error_code:
+        req.append(("Código no painel", t.error_code))
+    if t.meter:
+        req.append(("Contador atual", f"{t.meter:,}".replace(",", ".")))
     body = L.paragraph("Prezados, solicitamos o atendimento abaixo. Por favor, respondam a este e-mail informando o "
                        "protocolo de vocês e a previsão de atendimento.")
     body += L.section_title("Solicitação")
@@ -161,7 +165,7 @@ def out(db: Session, t: ServiceTicket, *, detail: bool = False) -> dict:
          "vendor_ref": t.vendor_ref, "opened_by": t.opened_by, "opened_at": opened, "sent_at": t.sent_at,
          "email_status": t.email_status, "resolved_at": t.resolved_at, "resolved_by": t.resolved_by,
          "contact_name": t.contact_name, "contact_phone": t.contact_phone, "alert_key": t.alert_key,
-         "meter": t.meter, "portal_status": t.portal_status,
+         "meter": t.meter, "error_code": t.error_code, "portal_status": t.portal_status,
          "hours_open": hours, "sla_hours": v.sla_hours if v else None,
          "sla_breached": bool(v and v.sla_hours and hours > v.sla_hours)}
     if detail:

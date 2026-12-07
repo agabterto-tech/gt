@@ -23,6 +23,7 @@ class AccountIn(BaseModel):
     base_url: str = Field(default=futura.DEFAULT_BASE, max_length=255, pattern=r"^https://[\w.-]+(:\d+)?/?$")
     username: str = Field(min_length=1, max_length=255)
     password: str | None = Field(default=None, max_length=255)  # vazio na edição = mantém a atual
+    requester_email: str | None = Field(default=None, max_length=255, pattern=r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
     active: bool = True
 
 
@@ -56,6 +57,7 @@ def _save(db: Session, acc: PortalAccount, body: AccountIn, who: Principal) -> d
         raise HTTPException(422, "Fornecedor não encontrado")
     acc.label, acc.vendor_id, acc.base_url = body.label.strip(), body.vendor_id, body.base_url.rstrip("/")
     acc.username, acc.active = body.username.strip(), body.active
+    acc.requester_email = body.requester_email.strip().lower() if body.requester_email else None
     if body.password:
         acc.password_enc = svc.encrypt(get_settings(), body.password)
     if not acc.password_enc:
@@ -115,6 +117,7 @@ def list_equipment(account_id: int | None = None, db: Session = Depends(get_db),
         a = accs.get(e.account_id)
         out.append({"id": e.id, "account_id": e.account_id, "account": a.label if a else None, "remote_id": e.remote_id,
                     "serial": e.serial, "brand": e.brand, "model": e.model, "location": e.location,
+                    "asset_tag": e.asset_tag, "is_color": e.is_color,
                     "printer_id": e.printer_id, "printer": p.name if p else None, "link_manual": e.link_manual,
                     "seen_at": e.seen_at,
                     "url": f"{a.base_url}/cliente/multifuncionais_toners.php?id={e.remote_id}" if a else None})
@@ -136,10 +139,7 @@ def link_equipment(eid: int, body: LinkIn, db: Session = Depends(get_db), who: P
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Impressora não encontrada")
         e.printer_id, e.link_manual = (p.id if p else None), True
         if p:
-            if not p.serial_number:
-                p.serial_number = e.serial
-            if p.vendor_id is None and acc and acc.vendor_id:
-                p.vendor_id = acc.vendor_id
+            svc.fill_printer(p, e, acc)
     p = db.get(Printer, e.printer_id) if e.printer_id else None
     audit(db, who, "portal_vinculo", f"N/S {e.serial} → {p.name if p else 'sem impressora'}")
     db.commit()
