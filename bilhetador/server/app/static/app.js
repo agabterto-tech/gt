@@ -1224,14 +1224,15 @@ function portalAccountEditor(a, vendors, onDone) {
   openModal(a ? `Login ${a.label}` : "Novo login do portal", [
     { name: "label", label: "Sede", value: a?.label, required: true, max: 128, placeholder: "Matriz, Hospital, Carlos Botelho..." },
     { name: "vendor_id", label: "Fornecedor", type: "select", value: a ? a.vendor_id ?? "" : futura?.id ?? "", options: [["", "—"], ...vendors.map((v) => [v.id, v.name])] },
-    { name: "username", label: "Usuário do portal", value: a?.username, required: true, max: 255 },
+    { name: "username", label: "Usuário do portal (CNPJ da sede)", value: a?.username, required: true, max: 255,
+      placeholder: "00.000.000/0000-00", hint: "Cada sede entra com o próprio CNPJ. Digite exatamente como no site da Futura." },
     { name: "password", label: "Senha do portal", type: "password", required: !a, max: 255,
       hint: a ? "Deixe em branco para manter a senha atual." : "Fica criptografada no banco e nunca é exibida." },
     { name: "requester_email", label: "E-mail do solicitante nas OS", type: "email", value: a?.requester_email, max: 255,
       placeholder: "suporte@unimedsaocarlos.com.br", hint: "O portal exige um e-mail em toda OS. Sem ele, as OS seguem por e-mail." },
     { name: "base_url", label: "Endereço do portal", value: a?.base_url || "https://www.futuradigitalsc.com.br", required: true, max: 255 },
     { name: "active", label: "Ativo (sincroniza automaticamente)", type: "checkbox", value: a ? a.active : true },
-  ], { intro: "Use o mesmo usuário e senha com que a sede entra no site da Futura.", onSubmit: async (v) => {
+  ], { intro: "Cadastre um login por sede, com o CNPJ e a senha que ela usa no site da Futura.", onSubmit: async (v) => {
     const body = { ...v, vendor_id: v.vendor_id ? Number(v.vendor_id) : null };
     const saved = await api(a ? `/api/v1/vendor-portal/accounts/${a.id}` : "/api/v1/vendor-portal/accounts", { method: a ? "PUT" : "POST", body });
     toast("Login salvo. Testando no portal…");

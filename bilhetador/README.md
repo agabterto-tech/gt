@@ -191,7 +191,7 @@ Menu *Chamados*. Cadastre o fornecedor do contrato (ex.: Futura Digital) com o *
 
 ### Integração com o portal da Futura Digital
 
-Em **Chamados › Portal da Futura**, cadastre o login de cada sede (o mesmo usuário e senha do site
+Em **Chamados › Portal da Futura**, cadastre o login de cada sede (o CNPJ da sede e a senha do site
 futuradigitalsc.com.br). A senha fica criptografada no banco com chave derivada da `BILHETADOR_SECRET_KEY`
 e nunca volta para a tela. O Bilhetador então, com a sessão de cada sede:
 
