@@ -7,7 +7,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import AlertIncident, Printer, PrinterSupply, PrintJob, PrintServer, SupplyItem, SupplyMovement, SupplyReading
+from app.models import (
+    AlertIncident, Printer, PrinterSupply, PrintJob, PrintServer, ServiceTicket, SupplyItem, SupplyMovement, SupplyReading, Vendor,
+)
 from app.schemas import MovementIn, SupplyItemIn, SupplyItemOut, SupplyItemUpdate
 from app.security import Principal, audit, current_principal, require
 from app.services import alert_config
@@ -205,6 +207,8 @@ def printer_health(printer_id: int, db: Session = Depends(get_db), _: Principal 
     if p is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Impressora não encontrada")
     srv = db.get(PrintServer, p.server_id)
+    vendor = db.get(Vendor, p.vendor_id) if p.vendor_id else None
+    from app.services import tickets as tickets_svc
     since = datetime.now(UTC) - timedelta(days=90)
     series: dict[str, list[tuple[datetime, int]]] = {}
     for r in db.scalars(select(SupplyReading).where(SupplyReading.printer_id == p.id, SupplyReading.at >= since)
@@ -230,7 +234,11 @@ def printer_health(printer_id: int, db: Session = Depends(get_db), _: Principal 
     return {
         "printer": {"id": p.id, "name": p.name, "server": srv.name if srv else None, "location": p.location, "driver": p.driver,
                     "host_address": p.host_address, "port_name": p.port_name, "share_name": p.share_name, "status": p.status,
-                    "is_color": p.is_color, "inventory_at": p.inventory_at, "control_mode": p.control_mode, "active": p.active},
+                    "is_color": p.is_color, "inventory_at": p.inventory_at, "control_mode": p.control_mode, "active": p.active,
+                    "serial_number": p.serial_number, "asset_tag": p.asset_tag, "vendor_id": p.vendor_id,
+                    "vendor": vendor.name if vendor else None, "vendor_email": vendor.support_email if vendor else None},
+        "tickets": [tickets_svc.out(db, t) for t in db.scalars(select(ServiceTicket).where(ServiceTicket.printer_id == p.id)
+                                                              .order_by(ServiceTicket.opened_at.desc()).limit(30))],
         "supplies": supplies,
         "movements": [{"at": m.at, "item": n, "unit": u, "quantity": m.quantity, "comment": m.comment, "actor": m.actor}
                       for m, n, u in moves],

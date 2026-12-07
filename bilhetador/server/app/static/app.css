@@ -496,3 +496,14 @@ dialog.sheet .modal-body { gap: 14px; }
 .daychip:focus-visible { outline: 2px solid var(--verde-escuro); outline-offset: 2px; }
 @media (max-width: 560px) { .check-grid { grid-template-columns: 1fr; } }
 .wrap-cell { display: block; white-space: normal; min-width: 160px; max-width: 340px; }
+
+/* chamados: linha do tempo */
+.timeline { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 2px solid var(--linha); display: grid; gap: 14px; }
+.timeline li { position: relative; }
+.timeline li::before { content: ""; position: absolute; left: -25px; top: 4px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--superficie); border: 3px solid var(--verde); }
+.timeline li.tl-email::before { border-color: #0a7bc2; }
+.timeline li.tl-situacao::before { border-color: var(--laranja); }
+.timeline .tl-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.timeline p { margin: 4px 0 0; color: var(--texto); }
+.action-box p { white-space: pre-line; }

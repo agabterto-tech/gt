@@ -217,6 +217,9 @@ class PrinterOut(ORM):
     status: str | None = None
     inventory_at: datetime | None = None
     control_mode: str = "off"
+    vendor_id: int | None = None
+    serial_number: str | None = None
+    asset_tag: str | None = None
 
 
 class PrinterUpdate(BaseModel):
@@ -226,6 +229,9 @@ class PrinterUpdate(BaseModel):
     cost_color: Decimal | None = Field(default=None, ge=0, le=1000)
     active: bool | None = None
     control_mode: Literal["off", "monitor", "enforce", "release"] | None = None
+    vendor_id: int | None = None
+    serial_number: str | None = Field(default=None, max_length=64)
+    asset_tag: str | None = Field(default=None, max_length=64)
 
 
 class DepartmentOut(ORM):

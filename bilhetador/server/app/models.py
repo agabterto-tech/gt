@@ -114,6 +114,10 @@ class Printer(Base):
     inventory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Controle de impressão: off | monitor (só simula) | enforce (aplica regras) | release (retém até liberar)
     control_mode: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
+    # Contrato de outsourcing: fornecedor, nº de série e patrimônio (usados nos chamados)
+    vendor_id: Mapped[int | None] = mapped_column(Integer)
+    serial_number: Mapped[str | None] = mapped_column(String(64))
+    asset_tag: Mapped[str | None] = mapped_column(String(64))
 
     server: Mapped[PrintServer] = relationship(back_populates="printers")
 
@@ -468,3 +472,62 @@ class SmtpSettings(Base):
     from_addr: Mapped[str] = mapped_column(String(255))
     updated_by: Mapped[str | None] = mapped_column(String(128))
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Vendor(Base):
+    """Fornecedor do contrato de impressão (outsourcing): para onde vão os chamados e pedidos de insumo."""
+
+    __tablename__ = "vendors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    support_email: Mapped[str | None] = mapped_column(String(255))
+    cc_emails: Mapped[str | None] = mapped_column(String(512))  # cópia, separados por vírgula
+    phone: Mapped[str | None] = mapped_column(String(64))
+    portal_url: Mapped[str | None] = mapped_column(String(255))
+    contract: Mapped[str | None] = mapped_column(String(128))
+    sla_hours: Mapped[int | None] = mapped_column(Integer)
+    notes: Mapped[str | None] = mapped_column(String(512))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class ServiceTicket(Base):
+    """Chamado de manutenção ou pedido de insumo aberto ao fornecedor."""
+
+    __tablename__ = "service_tickets"
+    __table_args__ = (Index("ix_tickets_status", "status", "opened_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))  # manutencao | insumo
+    priority: Mapped[str] = mapped_column(String(10), default="normal")  # normal | urgente
+    status: Mapped[str] = mapped_column(String(16), default="aberto")
+    # aberto | enviado | em_atendimento | resolvido | cancelado
+    printer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    vendor_id: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str | None] = mapped_column(Text)
+    supply_name: Mapped[str | None] = mapped_column(String(128))
+    quantity: Mapped[int | None] = mapped_column(Integer)
+    contact_name: Mapped[str | None] = mapped_column(String(128))
+    contact_phone: Mapped[str | None] = mapped_column(String(64))
+    alert_key: Mapped[str | None] = mapped_column(String(190))
+    vendor_ref: Mapped[str | None] = mapped_column(String(64))  # protocolo do fornecedor
+    opened_by: Mapped[str] = mapped_column(String(128))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_status: Mapped[str | None] = mapped_column(String(255))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by: Mapped[str | None] = mapped_column(String(128))
+
+
+class TicketEvent(Base):
+    """Linha do tempo do chamado (abertura, envio, mudança de situação, comentários)."""
+
+    __tablename__ = "ticket_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(Integer, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    actor: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(20))  # aberto | email | situacao | comentario | protocolo
+    note: Mapped[str | None] = mapped_column(String(1000))

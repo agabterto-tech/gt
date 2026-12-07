@@ -29,7 +29,7 @@ def e(value) -> str:
 
 def layout(*, kicker: str, title: str, subtitle: str | None = None, body: str, accent: str = VERDE,
            accent_dark: str = VERDE_ESCURO, link: str | None = None, link_label: str = "Abrir o painel",
-           note: str | None = None, preheader: str | None = None) -> str:
+           note: str | None = None, preheader: str | None = None, no_reply: bool = True) -> str:
     from app.services.branding import load
 
     brand = load()
@@ -73,7 +73,7 @@ def layout(*, kicker: str, title: str, subtitle: str | None = None, body: str, a
    <div style="font:12px/1.5 {FONT};color:#a9cfc3">{e(brand.unit_name)}</div>
    <div style="height:1px;line-height:1px;font-size:0;background:#1d5a52;margin:12px 0">&nbsp;</div>
    <div style="font:11px/1.6 {FONT};color:#a9cfc3">
-    {e(brand.footer_text) + " · " if brand.footer_text else ""}Mensagem automática emitida em {issued}. Não responda a este e-mail.<br>
+    {e(brand.footer_text) + " · " if brand.footer_text else ""}{"Mensagem automática emitida em " + issued + (". Não responda a este e-mail." if no_reply else ". Respostas a este e-mail chegam à equipe de TI.")}<br>
     Este e-mail pode conter informações confidenciais. Se você o recebeu por engano, apague-o e avise a equipe de TI.</div>
   </td></tr>
  </table>
