@@ -35,7 +35,8 @@ def smtp_configured(settings: Settings) -> bool:
 
 
 def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
-              attachments: list[tuple[str, bytes, str]] | None = None, cfg: smtp.SmtpConfig | None = None) -> None:
+              attachments: list[tuple[str, bytes, str]] | None = None, cfg: smtp.SmtpConfig | None = None,
+              cc: list[str] | None = None, reply_to: str | None = None) -> None:
     """Envia e-mail; `attachments` = [(nome do arquivo, conteúdo, mime "tipo/subtipo")].
 
     `cfg` permite testar uma configuração antes de salvar; sem ele usa a efetiva (painel ou .env).
@@ -45,6 +46,10 @@ def send_mail(settings: Settings, to: str, subject: str, html: str, text: str,
         raise RuntimeError("SMTP não configurado")
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = cfg.from_addr, to, subject
+    if cc:
+        msg["Cc"] = ", ".join(cc)
+    if reply_to:
+        msg["Reply-To"] = reply_to
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
     _embed_logo(msg, html)

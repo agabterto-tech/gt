@@ -53,6 +53,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "share_name": "VARCHAR(255)", "shared": "BOOLEAN", "comment": "VARCHAR(255)",
         "color_capable": "BOOLEAN", "duplex_default": "VARCHAR(32)", "status": "VARCHAR(64)",
         "inventory_at": "TIMESTAMP WITH TIME ZONE", "control_mode": "VARCHAR(10) DEFAULT 'off' NOT NULL",
+        "vendor_id": "INTEGER", "serial_number": "VARCHAR(64)", "asset_tag": "VARCHAR(64)",
     },
     "alert_recipients": {
         "min_severity": "VARCHAR(10) DEFAULT 'atencao' NOT NULL", "days": "VARCHAR(20) DEFAULT '0,1,2,3,4,5,6' NOT NULL",

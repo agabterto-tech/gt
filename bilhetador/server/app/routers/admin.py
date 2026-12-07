@@ -100,6 +100,13 @@ def update_printer(printer_id: int, body: PrinterUpdate, db: Session = Depends(g
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Sem permissão: ligar o controle nas filas")
     if changes.get("control_mode") and printer.server.name == MANUAL_SERVER:
         raise HTTPException(422, "Impressoras manuais não têm fila para controlar")
+    if changes.get("vendor_id") is not None:
+        from app.models import Vendor
+        if db.get(Vendor, changes["vendor_id"]) is None:
+            raise HTTPException(422, "Fornecedor não encontrado")
+    for key in ("serial_number", "asset_tag"):
+        if key in changes:
+            changes[key] = (changes[key] or "").strip() or None
     for field, value in changes.items():
         setattr(printer, field, value)
     audit(db, admin, "impressora_alterada", f"{printer.name}: {changes}")
@@ -213,6 +220,11 @@ AUDIT_LABELS = {
     "alerta_reconhecido": "Alerta reconhecido",
     "smtp_alterado": "Servidor de e-mail alterado",
     "regras_alerta_alteradas": "Regras de alerta alteradas",
+    "chamado_aberto": "Chamado aberto",
+    "chamado_atualizado": "Chamado atualizado",
+    "chamado_reenviado": "Chamado reenviado ao fornecedor",
+    "fornecedor_salvo": "Fornecedor salvo",
+    "fornecedor_excluido": "Fornecedor excluído",
     "smtp_removido": "Servidor de e-mail removido",
     "smtp_testado": "Teste do servidor de e-mail",
 }

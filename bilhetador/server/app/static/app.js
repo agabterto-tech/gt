@@ -280,6 +280,7 @@ const VIEWS = {
   usuario: { title: "Usuário", eyebrow: "Cadastros", period: false, nav: "usuarios", render: viewUserDetail },
   insumos: { title: "Insumos", eyebrow: "Suprimentos", period: false, render: viewSupplies },
   alertas: { title: "Alertas", eyebrow: "Suprimentos", period: false, render: viewAlerts },
+  chamados: { title: "Chamados ao fornecedor", eyebrow: "Suprimentos", period: false, render: viewTickets },
   setores: { title: "Setores e centros de custo", eyebrow: "Cadastros", period: false, render: viewDepartments },
   servidores: { title: "Servidores de impressão", eyebrow: "Coleta", period: false, render: viewServers },
   auditoria: { title: "Auditoria", eyebrow: "Segurança", period: false, render: viewAudit },
@@ -1023,6 +1024,204 @@ async function viewSupplies() {
   ];
   };
   return withFilters(defs, fs("insumos"), build);
+}
+
+/* ---------- chamados e pedidos de insumo ao fornecedor ---------- */
+const TICKET_STATUS = { aberto: "Aberto", enviado: "Enviado", em_atendimento: "Em atendimento", resolvido: "Resolvido", cancelado: "Cancelado" };
+const TICKET_PILL = { aberto: "sev-atencao", enviado: "neutral", em_atendimento: "online", resolvido: "sev-ok", cancelado: "sev-desconhecido" };
+const TICKET_KIND = { manutencao: "Manutenção", insumo: "Insumo" };
+const ticketPill = (t) => pill(TICKET_PILL[t.status] || "neutral", TICKET_STATUS[t.status] || t.status);
+const hoursText = (hrs) => (hrs == null ? "—" : hrs < 1 ? `${Math.round(hrs * 60)} min` : hrs < 48 ? `${fmtNum1.format(hrs)} h` : `${fmtNum1.format(hrs / 24)} dias`);
+
+async function ticketDialog(pre = {}, onDone) {
+  const [printers, vendors] = await Promise.all([api("/api/v1/printers"), api("/api/v1/vendors")]);
+  const err = h("p", { class: "form-error", role: "alert" });
+  const field = (label, input, hint) => h("label", {}, label, input, hint ? h("small", { class: "hint" }, hint) : null);
+  const kind = h("select", {}, h("option", { value: "manutencao", selected: pre.kind !== "insumo" }, "Chamado de manutenção"),
+    h("option", { value: "insumo", selected: pre.kind === "insumo" }, "Pedido de insumo"));
+  const printer = h("select", {}, h("option", { value: "" }, "Sem impressora específica"),
+    ...printers.filter((p) => p.active).sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => h("option", { value: p.id, selected: p.id === pre.printer_id }, `${p.name}${p.serial_number ? " · série " + p.serial_number : ""}${p.location ? " · " + p.location : ""}`)));
+  const vendor = h("select", {}, h("option", { value: "" }, "Fornecedor da impressora"),
+    ...vendors.filter((v) => v.active).map((v) => h("option", { value: v.id }, `${v.name}${v.support_email ? "" : " (sem e-mail)"}`)));
+  const vendorHint = h("small", { class: "hint" });
+  const priority = h("select", {}, h("option", { value: "normal" }, "Normal"), h("option", { value: "urgente", selected: pre.priority === "urgente" }, "Urgente"));
+  const title = h("input", { value: pre.title || "", maxlength: 255, required: true, placeholder: "Ex.: Papel atolando na bandeja 2" });
+  const desc = h("textarea", { rows: 4, maxlength: 4000, placeholder: "Detalhes: mensagem/código de erro no painel, desde quando, o que já foi tentado." }, pre.description || "");
+  const supply = h("input", { value: pre.supply_name || "", maxlength: 128, placeholder: "Ex.: Toner Preto", list: "ticket-supplies" });
+  const supplyList = h("datalist", { id: "ticket-supplies" });
+  const qty = h("input", { type: "number", min: 1, max: 999, value: pre.quantity || 1 });
+  const contact = h("input", { maxlength: 128, value: state.me?.display_name || "", placeholder: "Quem recebe o técnico" });
+  const phone = h("input", { maxlength: 64, placeholder: "Ramal ou celular" });
+  const cc = h("input", { maxlength: 512, placeholder: "outro@unimedsaocarlos.com.br" });
+  const sendMail = h("input", { type: "checkbox", checked: true });
+  const supplyBox = h("div", { class: "form-grid" }, field("Insumo", supply), field("Quantidade", qty));
+  const showKind = () => { supplyBox.hidden = kind.value !== "insumo"; };
+  const showVendor = () => {
+    const p = printers.find((x) => String(x.id) === printer.value);
+    const v = vendors.find((x) => String(x.id) === (vendor.value || String(p?.vendor_id || "")));
+    vendorHint.textContent = v ? (v.support_email ? `Vai para ${v.support_email}${v.cc_emails ? ", cópia " + v.cc_emails : ""}.` : `${v.name} sem e-mail cadastrado: o chamado fica só no Bilhetador.`)
+      : "Nenhum fornecedor vinculado: o chamado fica só no Bilhetador. Vincule na ficha da impressora.";
+    supplyList.replaceChildren();
+    if (p) api(`/api/v1/supplies/printers/${p.id}`).then((d) => supplyList.replaceChildren(...d.supplies.map((x) => h("option", { value: x.name })))).catch(() => {});
+  };
+  kind.onchange = showKind; printer.onchange = showVendor; vendor.onchange = showVendor;
+  showKind(); showVendor();
+  const dlg = h("dialog", { class: "modal" });
+  const form = h("form", { class: "modal-body", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    const btn = form.querySelector("button.primary"); btn.disabled = true;
+    try {
+      const t = await api("/api/v1/tickets", { method: "POST", body: {
+        kind: kind.value, printer_id: printer.value ? Number(printer.value) : null, vendor_id: vendor.value ? Number(vendor.value) : null,
+        priority: priority.value, title: title.value.trim(), description: desc.value.trim() || null,
+        supply_name: kind.value === "insumo" ? supply.value.trim() || null : null, quantity: kind.value === "insumo" ? Number(qty.value) || 1 : null,
+        contact_name: contact.value.trim() || null, contact_phone: phone.value.trim() || null, cc: cc.value.trim() || null,
+        alert_key: pre.alert_key || null, send_email: sendMail.checked } });
+      dlg.close();
+      toast(`${t.protocol} aberto. ${t.email_status || ""}`, /Falha|não configurado|Sem e-mail/.test(t.email_status || ""));
+      onDone?.(); ticketDetail(t.id);
+    } catch (er) { err.textContent = er.message; btn.disabled = false; }
+  } },
+    h("h2", {}, "Abrir chamado ao fornecedor"),
+    h("div", { class: "form-grid" }, field("Tipo", kind), field("Prioridade", priority)),
+    field("Impressora", printer), field("Fornecedor", vendor), vendorHint,
+    field("Assunto", title), supplyBox, supplyList, field("Descrição", desc),
+    h("div", { class: "form-grid" }, field("Contato no local", contact), field("Telefone", phone)),
+    field("Copiar também para", cc, "Opcional. Separe vários por vírgula."),
+    h("label", { class: "check" }, sendMail, h("span", {}, "Enviar e-mail ao fornecedor agora",
+      h("small", { class: "hint" }, "O e-mail sai no padrão Unimed com série, patrimônio, níveis de insumo e o protocolo interno."))),
+    err,
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancelar"),
+      h("button", { class: "btn primary" }, "Abrir chamado")));
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  title.focus();
+}
+
+async function ticketDetail(id) {
+  const t = await api(`/api/v1/tickets/${id}`);
+  let dlg;
+  const refresh = () => { dlg?.close(); ticketDetail(id).catch((e) => toast(e.message, true)); if (state.view === "chamados") render(); };
+  const manage = can("abrir_chamados");
+  const update = () => openModal(`Atualizar ${t.protocol}`, [
+    { name: "status", label: "Situação", type: "select", value: t.status, options: Object.entries(TICKET_STATUS) },
+    { name: "vendor_ref", label: "Protocolo do fornecedor", value: t.vendor_ref, max: 64, placeholder: "Número informado pela Futura" },
+    { name: "comment", label: "Comentário", type: "textarea", max: 1000, placeholder: "Ex.: técnico agendado para amanhã 9h" },
+  ], { submit: "Salvar", onSubmit: async (v) => {
+    await api(`/api/v1/tickets/${id}`, { method: "PATCH", body: { status: v.status, vendor_ref: v.vendor_ref ?? "", comment: v.comment } });
+    toast("Chamado atualizado."); refresh();
+  } });
+  const resend = async () => {
+    try { const r = await api(`/api/v1/tickets/${id}/send`, { method: "POST" }); toast(r.email_status, /Falha|não configurado|Sem e-mail/.test(r.email_status)); refresh(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const EV = { aberto: "Abertura", email: "E-mail", situacao: "Situação", comentario: "Comentário", protocolo: "Protocolo" };
+  const open = !["resolvido", "cancelado"].includes(t.status);
+  dlg = sheet(`${t.kind_label} · ${t.protocol}`, t.title,
+    h("div", { class: "sheet-badges" }, ticketPill(t), t.priority === "urgente" ? pill("sev-critico", "Urgente") : null,
+      t.sla_breached && open ? pill("sev-critico", "SLA estourado") : null),
+    h("div", { class: "stats" },
+      stat(open ? "Aberto há" : "Tempo total", hoursText(t.hours_open), t.sla_hours ? `SLA do contrato: ${t.sla_hours} h` : "SLA não informado", t.sla_breached && open ? "bad" : ""),
+      stat("Fornecedor", t.vendor || "—", t.vendor_ref ? `protocolo ${t.vendor_ref}` : "sem protocolo do fornecedor"),
+      stat("Impressora", t.printer || "—", [t.serial_number && `série ${t.serial_number}`, t.asset_tag && `patr. ${t.asset_tag}`].filter(Boolean).join(" · ") || t.location || ""),
+      stat("E-mail", t.sent_at ? ago(t.sent_at) : "não enviado", t.email_status || "")),
+    t.description || t.supply_name ? h("div", { class: "action-box" }, h("strong", {}, t.kind === "insumo" ? `${t.supply_name || "Insumo"} · ${t.quantity || 1} un` : "Descrição"),
+      t.description ? h("p", {}, t.description) : null) : null,
+    h("div", { class: "toolbar sheet-actions" },
+      manage && open ? h("button", { class: "btn primary sm", onclick: update }, "Atualizar situação") : null,
+      manage && !open ? h("button", { class: "btn sm", onclick: update }, "Reabrir / comentar") : null,
+      manage ? h("button", { class: "btn sm", onclick: resend }, t.sent_at ? "Reenviar e-mail" : "Enviar e-mail") : null,
+      t.vendor_portal ? h("a", { class: "btn sm", href: t.vendor_portal, target: "_blank", rel: "noopener noreferrer" }, "Portal do fornecedor ↗") : null,
+      t.printer_id ? h("button", { class: "btn sm", onclick: () => { dlg.close(); printerHealth(t.printer_id).catch((e) => toast(e.message, true)); } }, "Ficha da impressora") : null),
+    section("Dados", h("div", { class: "kv-grid" },
+      kvRow("Aberto por", `${t.opened_by} · ${fmtDateTime.format(new Date(t.opened_at))}`),
+      kvRow("Contato no local", [t.contact_name, t.contact_phone].filter(Boolean).join(" · ") || null),
+      kvRow("Resolvido", t.resolved_at ? `${fmtDateTime.format(new Date(t.resolved_at))} por ${t.resolved_by}` : null),
+      kvRow("Local", t.location))),
+    section(`Linha do tempo (${t.events.length})`, h("ol", { class: "timeline" }, ...t.events.map((e) => h("li", { class: `tl-${e.kind}` },
+      h("div", { class: "tl-head" }, h("strong", {}, EV[e.kind] || e.kind), h("span", { class: "muted small" }, `${fmtDateTime.format(new Date(e.at))} · ${e.actor}`)),
+      e.note ? h("p", {}, e.note) : null)))));
+}
+
+function vendorEditor(v, onDone) {
+  openModal(v ? `Editar ${v.name}` : "Novo fornecedor", [
+    { name: "name", label: "Nome", value: v?.name, required: true, max: 128, placeholder: "Futura Digital" },
+    { name: "support_email", label: "E-mail para abrir chamados", type: "email", value: v?.support_email, max: 255, hint: "Para onde vão os chamados e pedidos de insumo" },
+    { name: "cc_emails", label: "Cópia para", value: v?.cc_emails, max: 512, hint: "Opcional: gerente do contrato, TI. Separe por vírgula" },
+    { name: "phone", label: "Telefone do suporte", value: v?.phone, max: 64 },
+    { name: "portal_url", label: "Portal do cliente", value: v?.portal_url, max: 255, placeholder: "https://www.futuradigitalsc.com.br/login.php" },
+    { name: "contract", label: "Nº do contrato", value: v?.contract, max: 128 },
+    { name: "sla_hours", label: "SLA de atendimento (horas)", type: "number", min: 1, value: v?.sla_hours, hint: "Usado para marcar chamados atrasados" },
+    { name: "notes", label: "Observações", type: "textarea", value: v?.notes, max: 512 },
+    { name: "active", label: "Ativo", type: "checkbox", value: v ? v.active : true },
+  ], { onSubmit: async (val) => {
+    await api(v ? `/api/v1/vendors/${v.id}` : "/api/v1/vendors", { method: v ? "PUT" : "POST", body: val });
+    toast("Fornecedor salvo."); onDone?.();
+  } });
+}
+
+async function contractEditor(p, onDone) {
+  const vendors = await api("/api/v1/vendors");
+  if (!vendors.length) { toast("Cadastre o fornecedor primeiro em Chamados > Fornecedores.", true); return; }
+  openModal(`Contrato de ${p.name}`, [
+    { name: "vendor_id", label: "Fornecedor", type: "select", value: p.vendor_id ?? "", options: [["", "Nenhum"], ...vendors.map((v) => [v.id, v.name])] },
+    { name: "serial_number", label: "Nº de série", value: p.serial_number, max: 64, hint: "Na etiqueta do equipamento ou na página de configuração" },
+    { name: "asset_tag", label: "Patrimônio", value: p.asset_tag, max: 64 },
+  ], { onSubmit: async (v) => {
+    await api(`/api/v1/printers/${p.id}`, { method: "PATCH", body: { vendor_id: v.vendor_id ? Number(v.vendor_id) : null, serial_number: v.serial_number || "", asset_tag: v.asset_tag || "" } });
+    toast("Dados do contrato salvos."); onDone?.();
+  } });
+}
+
+async function viewTickets() {
+  const vendors = await api("/api/v1/vendors");
+  const st = fs("chamados");
+  st.state ??= "abertos";
+  const manage = can("abrir_chamados");
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: "Assunto, impressora, série, patrimônio, protocolo", wide: true },
+    { key: "state", label: "Situação", type: "select", def: "abertos", options: [["abertos", "Em aberto"], ["", "Todas"], ...Object.entries(TICKET_STATUS)] },
+    { key: "kind", label: "Tipo", type: "select", options: [["", "Todos"], ["manutencao", "Manutenção"], ["insumo", "Insumo"]] },
+    { key: "vendor_id", label: "Fornecedor", type: "select", options: [["", "Todos"], ...vendors.map((v) => [String(v.id), v.name])] },
+    { key: "days", label: "Período", type: "select", def: "90", options: [["30", "30 dias"], ["90", "90 dias"], ["365", "12 meses"], ["0", "Tudo"]] },
+  ];
+  return withFilters(defs, st, async () => {
+    const qs = new URLSearchParams(clean({ q: st.q, state: st.state, kind: st.kind, vendor_id: st.vendor_id, days: st.days ?? "90" }));
+    const d = await api(`/api/v1/tickets?${qs}`);
+    const vendorCard = card(`Fornecedores (${vendors.length})`, can("gerir_impressoras") ? h("button", { class: "btn sm", onclick: () => vendorEditor(null, render) }, "Novo fornecedor") : null,
+      table([
+        { t: "Fornecedor", v: (v) => h("div", {}, h("strong", {}, v.name), h("div", { class: "muted small" }, [v.contract && `contrato ${v.contract}`, v.phone].filter(Boolean).join(" · "))) },
+        { t: "E-mail de chamados", v: (v) => h("div", { class: "wrap-cell" }, v.support_email || h("span", { class: "neg" }, "não cadastrado"), v.cc_emails ? h("div", { class: "muted small" }, `cópia: ${v.cc_emails}`) : null) },
+        { t: "SLA", v: (v) => (v.sla_hours ? `${v.sla_hours} h` : "—") },
+        { t: "Em aberto", r: true, v: (v) => int(v.open_tickets) },
+        { t: "", cls: "actions", v: (v) => h("div", { class: "toolbar" },
+          v.portal_url ? h("a", { class: "btn sm", href: v.portal_url, target: "_blank", rel: "noopener noreferrer" }, "Portal ↗") : null,
+          can("gerir_impressoras") ? h("button", { class: "btn sm", onclick: () => vendorEditor(v, render) }, "Editar") : null) },
+      ], vendors, "Cadastre a Futura Digital com o e-mail de abertura de chamados para os pedidos saírem por e-mail."));
+    return [
+      h("div", { class: "grid kpis" },
+        kpi("Em aberto", int(d.open), h("span", { class: "delta flat" }, "aguardando o fornecedor")),
+        kpi("Urgentes", int(d.urgent_open), h("span", { class: "delta flat" }, "em aberto")),
+        kpi("SLA estourado", int(d.sla_breached), h("span", { class: "delta flat" }, "acima do prazo do contrato")),
+        kpi("Tempo médio", d.avg_hours == null ? "—" : hoursText(d.avg_hours), h("span", { class: "delta flat" }, "até resolver, no período"))),
+      card(`Chamados (${int(d.tickets.length)})`, h("div", { class: "toolbar" },
+        manage ? h("button", { class: "btn primary sm", onclick: () => ticketDialog({}, render) }, "Novo chamado") : null,
+        exportMenu((f) => `/api/v1/tickets/export?fmt=${f}&${qs}`)),
+        table([
+          { t: "Protocolo", v: (t) => h("div", {}, h("strong", {}, t.protocol), h("div", { class: "muted small" }, fmtDateTime.format(new Date(t.opened_at)))) },
+          { t: "Chamado", cls: "doc", v: (t) => h("div", {}, h("strong", {}, t.title), h("div", { class: "muted small" },
+            [TICKET_KIND[t.kind], t.printer, t.serial_number && `série ${t.serial_number}`, t.vendor].filter(Boolean).join(" · "))) },
+          { t: "Situação", v: (t) => h("div", {}, ticketPill(t), t.priority === "urgente" ? h("div", {}, pill("sev-critico", "Urgente")) : null) },
+          { t: "Tempo", v: (t) => h("span", { class: t.sla_breached && !["resolvido", "cancelado"].includes(t.status) ? "neg" : "" }, hoursText(t.hours_open)) },
+          { t: "Fornecedor", v: (t) => t.vendor_ref || h("span", { class: "muted small" }, "sem protocolo") },
+        ], d.tickets, st.state === "abertos" ? "Nenhum chamado em aberto." : "Nenhum chamado com esses filtros.",
+        { onRow: (t) => ticketDetail(t.id).catch((e) => toast(e.message, true)) })),
+      vendorCard,
+    ];
+  });
 }
 
 /* ---------- destinatários de alertas: assuntos, gravidade e horário ---------- */
@@ -2013,13 +2212,25 @@ async function printerHealth(id) {
         sparkline(sp.history, sp.severity))))
         : h("p", { class: "muted" }, "Sem leitura de insumos. Confira se a impressora responde SNMP (comunidade configurada no agente).")),
     h("div", { class: "toolbar sheet-actions" },
-      swap ? h("button", { class: "btn primary sm", onclick: swap }, "Registrar troca de insumo") : null,
+      can("abrir_chamados") ? h("button", { class: "btn primary sm", onclick: () => { dlg.close(); ticketDialog({ kind: "manutencao", printer_id: p.id,
+        title: open[0] ? open[0].title : "", priority: open.some((i) => i.severity === "critico") ? "urgente" : "normal" }, refresh); } }, "Abrir chamado") : null,
+      can("abrir_chamados") ? h("button", { class: "btn sm", onclick: () => { const low = d.supplies.find((x) => x.severity !== "ok" && x.severity !== "desconhecido");
+        dlg.close(); ticketDialog({ kind: "insumo", printer_id: p.id, supply_name: low?.name || "", title: low ? `${low.name} em ${low.level_pct}% — ${p.name}` : `Solicitação de insumo — ${p.name}` }, refresh); } }, "Solicitar insumo") : null,
+      swap ? h("button", { class: "btn sm", onclick: swap }, "Registrar troca de insumo") : null,
       h("button", { class: "btn sm", onclick: () => { dlg.close(); goJobs({ printer_id: String(p.id) }); } }, "Ver impressões"),
       h("button", { class: "btn sm", onclick: () => { dlg.close(); location.hash = "#impressoras"; } }, "Tarifa e cadastro")),
     section("Dados da impressora", h("div", { class: "kv-grid" },
       kvRow("Modelo / driver", p.driver), kvRow("Endereço IP", p.host_address), kvRow("Porta", p.port_name),
       kvRow("Compartilhamento", p.share_name ? `\\\\${p.server}\\${p.share_name}` : null), kvRow("Colorida", p.is_color ? "Sim" : "Não"),
-      kvRow("Controle de impressão", CTRL_MODE_LABEL[p.control_mode] || "Desligado"))),
+      kvRow("Controle de impressão", CTRL_MODE_LABEL[p.control_mode] || "Desligado"),
+      kvRow("Fornecedor", p.vendor), kvRow("Nº de série", p.serial_number), kvRow("Patrimônio", p.asset_tag)),
+      can("gerir_impressoras") ? h("div", { class: "toolbar" }, h("button", { class: "btn sm", onclick: () => contractEditor(p, refresh) }, "Editar fornecedor, série e patrimônio")) : null),
+    section(`Chamados ao fornecedor (${d.tickets.length})`, table([
+      { t: "Protocolo", v: (t) => h("div", {}, h("strong", {}, t.protocol), h("div", { class: "muted small" }, fmtDateTime.format(new Date(t.opened_at)))) },
+      { t: "Chamado", cls: "doc", v: (t) => h("div", {}, h("strong", {}, t.title), h("div", { class: "muted small" }, TICKET_KIND[t.kind])) },
+      { t: "Situação", v: (t) => ticketPill(t) },
+      { t: "Tempo", v: (t) => hoursText(t.hours_open) },
+    ], d.tickets, "Nenhum chamado aberto para esta impressora.", { onRow: (t) => { dlg.close(); ticketDetail(t.id); } })),
     section("Uso nos últimos 30 dias", stackedBars(d.usage.days)),
     section(`Falhas e alertas (${d.incidents.length})`, table([
       { t: "Abertura", v: (i) => fmtDateTime.format(new Date(i.opened_at)) },
@@ -2101,6 +2312,12 @@ function alertDetail(a, reload) {
       kvRow("Comentário", a.ack_comment)),
     h("div", { class: "toolbar sheet-actions" },
       a.ref_kind && REF_ACTIONS[a.ref_kind] ? REF_ACTIONS[a.ref_kind](a, close) : null,
+      a.ref_kind === "printer" && can("abrir_chamados") ? h("button", { class: "btn sm", onclick: () => { close();
+        const insumo = a.topic === "insumos";
+        ticketDialog({ kind: insumo ? "insumo" : "manutencao", printer_id: a.ref_id, title: a.title, alert_key: a.key,
+          supply_name: insumo ? a.title.split(" em ")[0] : "", priority: a.severity === "critico" && !insumo ? "urgente" : "normal",
+          description: [a.detail, a.action ? `Orientação: ${a.action}` : ""].filter(Boolean).join("\n") }, reload); } },
+        a.topic === "insumos" ? "Solicitar insumo ao fornecedor" : "Abrir chamado ao fornecedor") : null,
       can("gerir_alertas") ? (a.acknowledged_at ? h("button", { class: "btn sm", onclick: () => unack().catch((e) => toast(e.message, true)) }, "Desfazer reconhecimento")
         : h("button", { class: "btn sm", onclick: ack }, "Reconhecer")) : null));
 }

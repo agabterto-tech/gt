@@ -179,3 +179,12 @@ Para ajustar: *Segurança > Identidade dos relatórios* (permissão *Gerir acess
 - **Ficha da impressora** (clique no card em *Insumos* ou na linha em *Impressoras*): níveis com gráfico de tendência, consumo por dia e **previsão de quando cada insumo acaba**, falhas em aberto, histórico de ocorrências, uso em 30 dias, estoque compatível e trocas registradas.
 - **Ficha do item de estoque** (clique na linha): saldo, cobertura em dias, sugestão de compra, valor em estoque, entradas e saídas por mês e impressoras que mais consumiram.
 - A previsão usa as leituras SNMP desde a última troca (guardadas por 400 dias). Precisa de alguns dias de leitura para ficar confiável.
+
+## Chamados e pedidos de insumo ao fornecedor
+
+Menu *Chamados*. Cadastre o fornecedor do contrato (ex.: Futura Digital) com o **e-mail de abertura de chamados**, cópias, portal, nº do contrato e SLA em horas. Na ficha de cada impressora, use *Editar fornecedor, série e patrimônio*.
+
+- **Abrir chamado / Solicitar insumo**: pela ficha da impressora, pelo detalhe de um alerta (já vem preenchido com o problema, o insumo e a orientação) ou em *Chamados > Novo chamado*.
+- Cada chamado recebe um protocolo interno (`CH-2026-00001`) e vai por e-mail ao fornecedor no padrão Unimed, com série, patrimônio, local, IP, níveis de insumo lidos por SNMP e contato no local. Sem e-mail do fornecedor ou sem SMTP, o chamado fica registrado só no Bilhetador e pode ser enviado depois.
+- Acompanhamento: situação (aberto, enviado, em atendimento, resolvido, cancelado), protocolo do fornecedor, comentários e linha do tempo. Indicadores de chamados em aberto, urgentes, SLA estourado e tempo médio até resolver; exportação em PDF, Excel e CSV.
+- Permissão *Abrir chamados e pedidos de insumo* (incluída no perfil Operador). O Bilhetador não acessa o portal do fornecedor: o botão *Portal do fornecedor* só abre o site.
