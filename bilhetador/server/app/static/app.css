@@ -504,6 +504,10 @@ dialog.sheet .modal-body { gap: 14px; }
   background: var(--superficie); border: 3px solid var(--verde); }
 .timeline li.tl-email::before { border-color: #0a7bc2; }
 .timeline li.tl-situacao::before { border-color: var(--laranja); }
+.timeline li.tl-portal::before { border-color: var(--verde, #00995d); background: var(--verde, #00995d); }
 .timeline .tl-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .timeline p { margin: 4px 0 0; color: var(--texto); }
 .action-box p { white-space: pre-line; }
+
+.portal-hint { margin: -4px 0 4px; padding: 8px 12px; border-left: 3px solid var(--verde, #00995d); background: rgba(0, 153, 93, .07);
+  border-radius: 6px; font-size: .9rem; }

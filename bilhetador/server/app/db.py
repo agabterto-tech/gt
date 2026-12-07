@@ -60,6 +60,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "hour_start": "INTEGER DEFAULT 0 NOT NULL", "hour_end": "INTEGER DEFAULT 24 NOT NULL",
         "critical_anytime": "BOOLEAN DEFAULT TRUE NOT NULL",
     },
+    "service_tickets": {"meter": "INTEGER", "portal_status": "VARCHAR(255)", "error_code": "VARCHAR(40)"},
     "alert_state": {
         "notify_count": "INTEGER DEFAULT 0 NOT NULL", "acknowledged_by": "VARCHAR(128)",
         "acknowledged_at": "TIMESTAMP WITH TIME ZONE", "ack_comment": "VARCHAR(255)", "incident_id": "INTEGER",

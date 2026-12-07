@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import access, admin, agent, alerts, auth, branding, control, groups, portal, reports, schedules, smtp, supplies, tickets, users
+from app.routers import access, admin, agent, alerts, auth, branding, control, groups, portal, reports, schedules, smtp, supplies, tickets, users, vendor_portal
 
 STATIC = Path(__file__).parent / "static"
 # Contêiner: /app/agent; repositório: bilhetador/agent
@@ -34,6 +34,11 @@ def _alert_job() -> None:
         sent = run_due(db)
     if sent:
         log.info("Relatórios agendados enviados: %s", sent)
+    from app.services.vendor_portal import sync_due
+    with get_sessionmaker()() as db:
+        synced = sync_due(db)
+    if synced:
+        log.info("Portal do fornecedor: %s", synced)
 
 
 async def _alert_loop() -> None:
@@ -92,7 +97,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router, groups.router, portal.router, schedules.router, control.router, branding.router, smtp.router, tickets.router):
+for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router, groups.router, portal.router, schedules.router, control.router, branding.router, smtp.router, tickets.router, vendor_portal.router):
     app.include_router(r)
 
 

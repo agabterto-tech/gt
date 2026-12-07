@@ -1030,11 +1030,14 @@ async function viewSupplies() {
 const TICKET_STATUS = { aberto: "Aberto", enviado: "Enviado", em_atendimento: "Em atendimento", resolvido: "Resolvido", cancelado: "Cancelado" };
 const TICKET_PILL = { aberto: "sev-atencao", enviado: "neutral", em_atendimento: "online", resolvido: "sev-ok", cancelado: "sev-desconhecido" };
 const TICKET_KIND = { manutencao: "Manutenção", insumo: "Insumo" };
+const portalOk = (msg) => /registrado no portal|aberta no portal/.test(msg || "");
 const ticketPill = (t) => pill(TICKET_PILL[t.status] || "neutral", TICKET_STATUS[t.status] || t.status);
 const hoursText = (hrs) => (hrs == null ? "—" : hrs < 1 ? `${Math.round(hrs * 60)} min` : hrs < 48 ? `${fmtNum1.format(hrs)} h` : `${fmtNum1.format(hrs / 24)} dias`);
 
 async function ticketDialog(pre = {}, onDone) {
-  const [printers, vendors] = await Promise.all([api("/api/v1/printers"), api("/api/v1/vendors")]);
+  const [printers, vendors, portalEq] = await Promise.all([api("/api/v1/printers"), api("/api/v1/vendors"),
+    api("/api/v1/vendor-portal/equipment").catch(() => [])]);
+  const portalOf = (pid) => portalEq.find((e) => String(e.printer_id) === String(pid));
   const err = h("p", { class: "form-error", role: "alert" });
   const field = (label, input, hint) => h("label", {}, label, input, hint ? h("small", { class: "hint" }, hint) : null);
   const kind = h("select", {}, h("option", { value: "manutencao", selected: pre.kind !== "insumo" }, "Chamado de manutenção"),
@@ -1051,12 +1054,32 @@ async function ticketDialog(pre = {}, onDone) {
   const supply = h("input", { value: pre.supply_name || "", maxlength: 128, placeholder: "Ex.: Toner Preto", list: "ticket-supplies" });
   const supplyList = h("datalist", { id: "ticket-supplies" });
   const qty = h("input", { type: "number", min: 1, max: 999, value: pre.quantity || 1 });
+  const meter = h("input", { type: "number", min: 1, max: 999999, placeholder: "Ex.: 45210" });
+  const meterLabel = h("span", {}, "Contador atual do equipamento");
+  const meterHint = h("small", { class: "hint" });
+  const meterBox = h("label", {}, meterLabel, meter, meterHint);
+  const code = h("input", { maxlength: 40, placeholder: "Ex.: SC542, J-0711" });
+  const codeBox = h("label", {}, "Código no painel da impressora", code, h("small", { class: "hint" }, "Opcional. Ajuda o técnico a vir com a peça certa."));
+  const portalHint = h("p", { class: "portal-hint", hidden: true });
   const contact = h("input", { maxlength: 128, value: state.me?.display_name || "", placeholder: "Quem recebe o técnico" });
   const phone = h("input", { maxlength: 64, placeholder: "Ramal ou celular" });
   const cc = h("input", { maxlength: 512, placeholder: "outro@unimedsaocarlos.com.br" });
   const sendMail = h("input", { type: "checkbox", checked: true });
   const supplyBox = h("div", { class: "form-grid" }, field("Insumo", supply), field("Quantidade", qty));
-  const showKind = () => { supplyBox.hidden = kind.value !== "insumo"; };
+  const showKind = () => {
+    supplyBox.hidden = kind.value !== "insumo";
+    const eq = portalOf(printer.value);
+    const ins = kind.value === "insumo";
+    codeBox.hidden = ins;
+    meterBox.hidden = !eq;
+    meterLabel.textContent = ins ? "Contador atual do equipamento" : "Numerador P&B (opcional)";
+    meterHint.textContent = ins ? "O portal da Futura exige o contador de páginas atual (no painel da impressora ou na página de configuração)."
+      : "Vai junto na OS do portal, se informado.";
+    portalHint.hidden = !eq;
+    portalHint.textContent = !eq ? "" : ins
+      ? `Vai direto pelo portal da Futura (${eq.account}, N/S ${eq.serial}). Sem contador, segue por e-mail.`
+      : `Abre a OS direto no portal da Futura (${eq.account}, N/S ${eq.serial}${eq.asset_tag ? ", patr. " + eq.asset_tag : ""}). O nº da OS volta para o chamado.`;
+  };
   const showVendor = () => {
     const p = printers.find((x) => String(x.id) === printer.value);
     const v = vendors.find((x) => String(x.id) === (vendor.value || String(p?.vendor_id || "")));
@@ -1065,7 +1088,7 @@ async function ticketDialog(pre = {}, onDone) {
     supplyList.replaceChildren();
     if (p) api(`/api/v1/supplies/printers/${p.id}`).then((d) => supplyList.replaceChildren(...d.supplies.map((x) => h("option", { value: x.name })))).catch(() => {});
   };
-  kind.onchange = showKind; printer.onchange = showVendor; vendor.onchange = showVendor;
+  kind.onchange = showKind; printer.onchange = () => { showVendor(); showKind(); }; vendor.onchange = showVendor;
   showKind(); showVendor();
   const dlg = h("dialog", { class: "modal" });
   const form = h("form", { class: "modal-body", onsubmit: async (e) => {
@@ -1077,20 +1100,23 @@ async function ticketDialog(pre = {}, onDone) {
         priority: priority.value, title: title.value.trim(), description: desc.value.trim() || null,
         supply_name: kind.value === "insumo" ? supply.value.trim() || null : null, quantity: kind.value === "insumo" ? Number(qty.value) || 1 : null,
         contact_name: contact.value.trim() || null, contact_phone: phone.value.trim() || null, cc: cc.value.trim() || null,
-        alert_key: pre.alert_key || null, send_email: sendMail.checked } });
+        alert_key: pre.alert_key || null, meter: !meterBox.hidden && meter.value ? Number(meter.value) : null,
+        error_code: !codeBox.hidden ? code.value.trim() || null : null, send_email: sendMail.checked } });
       dlg.close();
-      toast(`${t.protocol} aberto. ${t.email_status || ""}`, /Falha|não configurado|Sem e-mail/.test(t.email_status || ""));
+      const viaPortal = portalOk(t.portal_status);
+      const msg = viaPortal ? t.portal_status : [t.portal_status, t.email_status].filter(Boolean).join(" ");
+      toast(`${t.protocol} aberto. ${msg}`, !viaPortal && /Falha|não configurado|Sem e-mail|recusou/.test(msg));
       onDone?.(); ticketDetail(t.id);
     } catch (er) { err.textContent = er.message; btn.disabled = false; }
   } },
     h("h2", {}, "Abrir chamado ao fornecedor"),
     h("div", { class: "form-grid" }, field("Tipo", kind), field("Prioridade", priority)),
-    field("Impressora", printer), field("Fornecedor", vendor), vendorHint,
-    field("Assunto", title), supplyBox, supplyList, field("Descrição", desc),
+    field("Impressora", printer), field("Fornecedor", vendor), vendorHint, portalHint,
+    field("Assunto", title), supplyBox, h("div", { class: "form-grid" }, codeBox, meterBox), supplyList, field("Descrição", desc),
     h("div", { class: "form-grid" }, field("Contato no local", contact), field("Telefone", phone)),
     field("Copiar também para", cc, "Opcional. Separe vários por vírgula."),
     h("label", { class: "check" }, sendMail, h("span", {}, "Enviar e-mail ao fornecedor agora",
-      h("small", { class: "hint" }, "O e-mail sai no padrão Unimed com série, patrimônio, níveis de insumo e o protocolo interno."))),
+      h("small", { class: "hint" }, "O e-mail sai no padrão Unimed com série, patrimônio, níveis de insumo e o protocolo interno. Quando o pedido vai pelo portal, o e-mail não é enviado."))),
     err,
     h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancelar"),
       h("button", { class: "btn primary" }, "Abrir chamado")));
@@ -1118,7 +1144,16 @@ async function ticketDetail(id) {
     try { const r = await api(`/api/v1/tickets/${id}/send`, { method: "POST" }); toast(r.email_status, /Falha|não configurado|Sem e-mail/.test(r.email_status)); refresh(); }
     catch (e) { toast(e.message, true); }
   };
-  const EV = { aberto: "Abertura", email: "E-mail", situacao: "Situação", comentario: "Comentário", protocolo: "Protocolo" };
+  const EV = { aberto: "Abertura", email: "E-mail", situacao: "Situação", comentario: "Comentário", protocolo: "Protocolo", portal: "Portal" };
+  const viaPortal = () => openModal(`Enviar ${t.protocol} pelo portal`, [
+    { name: "meter", label: t.kind === "insumo" ? "Contador atual do equipamento" : "Numerador P&B (opcional)", type: "number", min: 1,
+      value: t.meter, required: t.kind === "insumo",
+      hint: t.kind === "insumo" ? `Pedido de ${t.supply_name || "toner"} para o N/S ${t.portal.serial} (${t.portal.account}).`
+        : `Abre uma OS no portal para o N/S ${t.portal.serial} (${t.portal.account}) com o assunto e a descrição do chamado.` },
+  ], { submit: "Enviar pelo portal", onSubmit: async (v) => {
+    const r = await api(`/api/v1/tickets/${id}/portal`, { method: "POST", body: { meter: v.meter } });
+    toast(r.portal_status, !portalOk(r.portal_status)); refresh();
+  } });
   const open = !["resolvido", "cancelado"].includes(t.status);
   dlg = sheet(`${t.kind_label} · ${t.protocol}`, t.title,
     h("div", { class: "sheet-badges" }, ticketPill(t), t.priority === "urgente" ? pill("sev-critico", "Urgente") : null,
@@ -1127,13 +1162,19 @@ async function ticketDetail(id) {
       stat(open ? "Aberto há" : "Tempo total", hoursText(t.hours_open), t.sla_hours ? `SLA do contrato: ${t.sla_hours} h` : "SLA não informado", t.sla_breached && open ? "bad" : ""),
       stat("Fornecedor", t.vendor || "—", t.vendor_ref ? `protocolo ${t.vendor_ref}` : "sem protocolo do fornecedor"),
       stat("Impressora", t.printer || "—", [t.serial_number && `série ${t.serial_number}`, t.asset_tag && `patr. ${t.asset_tag}`].filter(Boolean).join(" · ") || t.location || ""),
-      stat("E-mail", t.sent_at ? ago(t.sent_at) : "não enviado", t.email_status || "")),
+      t.portal ? stat("Portal Futura", portalOk(t.portal_status) ? (t.kind === "insumo" ? "pedido registrado" : `OS ${t.vendor_ref || "aberta"}`)
+        : t.kind === "manutencao" ? (t.vendor_ref ? `OS ${t.vendor_ref}` : "OS por e-mail") : "não enviado",
+        t.portal_status || `${t.portal.account} · N/S ${t.portal.serial}`, /recusou|falta/.test(t.portal_status || "") ? "bad" : "") : null,
+      stat("E-mail", t.sent_at && t.email_status ? ago(t.sent_at) : "não enviado", t.email_status || "")),
     t.description || t.supply_name ? h("div", { class: "action-box" }, h("strong", {}, t.kind === "insumo" ? `${t.supply_name || "Insumo"} · ${t.quantity || 1} un` : "Descrição"),
       t.description ? h("p", {}, t.description) : null) : null,
     h("div", { class: "toolbar sheet-actions" },
       manage && open ? h("button", { class: "btn primary sm", onclick: update }, "Atualizar situação") : null,
       manage && !open ? h("button", { class: "btn sm", onclick: update }, "Reabrir / comentar") : null,
-      manage ? h("button", { class: "btn sm", onclick: resend }, t.sent_at ? "Reenviar e-mail" : "Enviar e-mail") : null,
+      manage && open && t.portal && !portalOk(t.portal_status) && !(t.kind === "manutencao" && t.vendor_ref)
+        ? h("button", { class: "btn primary sm", onclick: viaPortal }, "Enviar pelo portal") : null,
+      manage ? h("button", { class: "btn sm", onclick: resend }, t.email_status ? "Reenviar e-mail" : "Enviar e-mail") : null,
+      t.portal ? h("a", { class: "btn sm", href: t.portal.url, target: "_blank", rel: "noopener noreferrer" }, "OS no portal ↗") : null,
       t.vendor_portal ? h("a", { class: "btn sm", href: t.vendor_portal, target: "_blank", rel: "noopener noreferrer" }, "Portal do fornecedor ↗") : null,
       t.printer_id ? h("button", { class: "btn sm", onclick: () => { dlg.close(); printerHealth(t.printer_id).catch((e) => toast(e.message, true)); } }, "Ficha da impressora") : null),
     section("Dados", h("div", { class: "kv-grid" },
@@ -1176,6 +1217,69 @@ async function contractEditor(p, onDone) {
   } });
 }
 
+/* ---------- portal do fornecedor (Futura): logins por sede, equipamentos e OS ---------- */
+const ORDER_PILL = { andamento: "sev-atencao", finalizada: "sev-ok", aberta: "neutral", outro: "neutral" };
+function portalAccountEditor(a, vendors, onDone) {
+  const futura = vendors.find((v) => /futura/i.test(v.name));
+  openModal(a ? `Login ${a.label}` : "Novo login do portal", [
+    { name: "label", label: "Sede", value: a?.label, required: true, max: 128, placeholder: "Matriz, Hospital, Carlos Botelho..." },
+    { name: "vendor_id", label: "Fornecedor", type: "select", value: a ? a.vendor_id ?? "" : futura?.id ?? "", options: [["", "—"], ...vendors.map((v) => [v.id, v.name])] },
+    { name: "username", label: "Usuário do portal (CNPJ da sede)", value: a?.username, required: true, max: 255,
+      placeholder: "00.000.000/0000-00", hint: "Cada sede entra com o próprio CNPJ. Digite exatamente como no site da Futura." },
+    { name: "password", label: "Senha do portal", type: "password", required: !a, max: 255,
+      hint: a ? "Deixe em branco para manter a senha atual." : "Fica criptografada no banco e nunca é exibida." },
+    { name: "requester_email", label: "E-mail do solicitante nas OS", type: "email", value: a?.requester_email, max: 255,
+      placeholder: "suporte@unimedsaocarlos.com.br", hint: "O portal exige um e-mail em toda OS. Sem ele, as OS seguem por e-mail." },
+    { name: "base_url", label: "Endereço do portal", value: a?.base_url || "https://www.futuradigitalsc.com.br", required: true, max: 255 },
+    { name: "active", label: "Ativo (sincroniza automaticamente)", type: "checkbox", value: a ? a.active : true },
+  ], { intro: "Cadastre um login por sede, com o CNPJ e a senha que ela usa no site da Futura.", onSubmit: async (v) => {
+    const body = { ...v, vendor_id: v.vendor_id ? Number(v.vendor_id) : null };
+    const saved = await api(a ? `/api/v1/vendor-portal/accounts/${a.id}` : "/api/v1/vendor-portal/accounts", { method: a ? "PUT" : "POST", body });
+    toast("Login salvo. Testando no portal…");
+    const r = await api(`/api/v1/vendor-portal/accounts/${saved.id}/sync`, { method: "POST" });
+    toast(r.last_status, !/^OK/.test(r.last_status || "")); onDone?.();
+  } });
+}
+
+async function portalEquipment(acc) {
+  const [eqs, printers] = await Promise.all([api(`/api/v1/vendor-portal/equipment?account_id=${acc.id}`), api("/api/v1/printers")]);
+  const manage = can("gerir_impressoras");
+  const opts = [...printers].filter((p) => p.active).sort((a, b) => a.name.localeCompare(b.name));
+  const linker = (e) => {
+    const sel = h("select", { "aria-label": `Impressora do N/S ${e.serial}`, disabled: !manage, onchange: async () => {
+      try {
+        const body = sel.value === "auto" ? { automatic: true } : { printer_id: sel.value ? Number(sel.value) : null };
+        const r = await api(`/api/v1/vendor-portal/equipment/${e.id}`, { method: "PATCH", body });
+        toast(r.printer ? `N/S ${e.serial} ligado a ${r.printer}.` : `N/S ${e.serial} sem impressora.`);
+      } catch (er) { toast(er.message, true); }
+    } },
+    h("option", { value: "auto" }, "Automático pelo nº de série"),
+    h("option", { value: "", selected: e.link_manual && !e.printer_id }, "Nenhuma"),
+    ...opts.map((p) => h("option", { value: p.id, selected: e.link_manual && e.printer_id === p.id },
+      `${p.name}${p.serial_number ? " · " + p.serial_number : ""}`)));
+    if (!e.link_manual) sel.value = "auto";
+    return h("div", {}, sel, !e.link_manual ? h("div", { class: "muted small" }, e.printer ? `ligado a ${e.printer}` : "nenhuma impressora com essa série") : null);
+  };
+  const reading = (e) => openModal(`Leitura · N/S ${e.serial}`, [
+    { name: "pb", label: "Contador P&B", type: "number", min: 0 },
+    { name: "cor", label: "Contador colorido", type: "number", min: 0, hint: "Só para equipamentos coloridos" },
+  ], { submit: "Enviar ao portal", intro: "A leitura vai com a referência do mês atual, como no site.", onSubmit: async (v) => {
+    const r = await api(`/api/v1/vendor-portal/equipment/${e.id}/reading`, { method: "POST", body: { pb: v.pb || 0, cor: v.cor || 0 } });
+    toast(r.message);
+  } });
+  sheet(`Portal da Futura · ${acc.label}`, `${eqs.length} equipamentos`, h("div", { class: "sheet-badges" },
+    pill("online", `${eqs.filter((e) => e.printer_id).length} ligados a impressoras`)),
+    h("p", { class: "muted" }, "Cada equipamento do portal é ligado à impressora do Bilhetador pelo nº de série. Se a série não estiver cadastrada, escolha a impressora aqui."),
+    table([
+      { t: "N/S", v: (e) => h("div", {}, h("strong", {}, e.serial), h("div", { class: "muted small" }, [e.asset_tag && `patr. ${e.asset_tag}`, e.is_color && "colorida"].filter(Boolean).join(" · "))) },
+      { t: "Equipamento", v: (e) => h("div", {}, `${e.brand || ""} ${e.model || ""}`.trim(), h("div", { class: "muted small" }, e.location || "")) },
+      { t: "Impressora no Bilhetador", v: linker },
+      { t: "", cls: "actions", v: (e) => h("div", { class: "toolbar" },
+        can("abrir_chamados") ? h("button", { class: "btn sm", onclick: () => reading(e) }, "Leitura") : null,
+        e.url ? h("a", { class: "btn sm", href: e.url, target: "_blank", rel: "noopener noreferrer" }, "Portal ↗") : null) },
+    ], eqs, "Nenhum equipamento: sincronize o login desta sede."));
+}
+
 async function viewTickets() {
   const vendors = await api("/api/v1/vendors");
   const st = fs("chamados");
@@ -1190,7 +1294,39 @@ async function viewTickets() {
   ];
   return withFilters(defs, st, async () => {
     const qs = new URLSearchParams(clean({ q: st.q, state: st.state, kind: st.kind, vendor_id: st.vendor_id, days: st.days ?? "90" }));
-    const d = await api(`/api/v1/tickets?${qs}`);
+    const [d, accounts, orders] = await Promise.all([api(`/api/v1/tickets?${qs}`), api("/api/v1/vendor-portal/accounts"),
+      api(`/api/v1/vendor-portal/orders?days=${st.days ?? "90"}`)]);
+    const gerir = can("gerir_impressoras");
+    const syncNow = async (a, btn) => {
+      btn.disabled = true; btn.textContent = "Sincronizando…";
+      try { const r = await api(`/api/v1/vendor-portal/accounts/${a.id}/sync`, { method: "POST" }); toast(`${a.label}: ${r.last_status}`, !/^OK/.test(r.last_status || "")); render(); }
+      catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "Sincronizar"; }
+    };
+    const portalCard = card(`Portal da Futura · logins por sede (${accounts.length})`,
+      gerir ? h("button", { class: "btn sm", onclick: () => portalAccountEditor(null, vendors, render) }, "Novo login") : null,
+      table([
+        { t: "Sede", v: (a) => h("div", {}, h("strong", {}, a.label), h("div", { class: "muted small" }, [a.username, a.vendor].filter(Boolean).join(" · "))) },
+        { t: "Situação", v: (a) => h("div", { class: "wrap-cell" }, !a.active ? pill("sev-desconhecido", "Inativo")
+          : !a.last_sync_at ? pill("neutral", "Nunca sincronizado") : /^OK/.test(a.last_status || "") ? pill("sev-ok", "Conectado") : pill("sev-critico", "Falha"),
+          h("div", { class: "muted small" }, a.last_sync_at ? `${ago(a.last_sync_at)} · ${a.last_status || ""}` : "")) },
+        { t: "Equipamentos", r: true, v: (a) => `${int(a.linked)} / ${int(a.equipment)}` },
+        { t: "OS em andamento", r: true, v: (a) => int(a.orders_running) },
+        { t: "", cls: "actions", v: (a) => h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", onclick: () => portalEquipment(a).catch((e) => toast(e.message, true)) }, "Equipamentos"),
+          gerir ? h("button", { class: "btn sm", onclick: (e) => syncNow(a, e.currentTarget) }, "Sincronizar") : null,
+          gerir ? h("button", { class: "btn sm", onclick: () => portalAccountEditor(a, vendors, render) }, "Editar") : null,
+          gerir ? h("button", { class: "btn sm", onclick: () => confirmBox(`Excluir o login ${a.label}?`, "Os equipamentos e OS lidos desta sede saem do Bilhetador. Nada muda no site da Futura.", "Excluir", async () => {
+            await api(`/api/v1/vendor-portal/accounts/${a.id}`, { method: "DELETE" }); toast("Login excluído."); render(); }, true) }, "Excluir") : null) },
+      ], accounts, "Cadastre o login de cada sede no site da Futura para pedir toner, enviar leituras e acompanhar as OS daqui."));
+    const ordersCard = accounts.length ? card(`Ordens de serviço no portal (${int(orders.length)})`, null,
+      table([
+        { t: "OS", v: (o) => h("div", {}, h("strong", {}, `#${o.number}`), h("div", { class: "muted small" }, o.created_at ? fmtDateTime.format(new Date(o.created_at)) : "")) },
+        { t: "Situação", v: (o) => pill(ORDER_PILL[o.status] || "neutral", o.status_label) },
+        { t: "Equipamento", cls: "doc", v: (o) => h("div", {}, h("strong", {}, o.printer || o.model || "—"),
+          h("div", { class: "muted small" }, [o.printer ? o.model : null, o.location, o.account].filter(Boolean).join(" · "))) },
+        { t: "Chamado", v: (o) => (o.ticket_id ? h("button", { class: "btn sm", onclick: () => ticketDetail(o.ticket_id).catch((e) => toast(e.message, true)) }, o.ticket) : h("span", { class: "muted small" }, "—")) },
+        { t: "", cls: "actions", v: (o) => (o.url ? h("a", { class: "btn sm", href: o.url, target: "_blank", rel: "noopener noreferrer" }, "Ver ↗") : null) },
+      ], orders, "Nenhuma OS no período.")) : null;
     const vendorCard = card(`Fornecedores (${vendors.length})`, can("gerir_impressoras") ? h("button", { class: "btn sm", onclick: () => vendorEditor(null, render) }, "Novo fornecedor") : null,
       table([
         { t: "Fornecedor", v: (v) => h("div", {}, h("strong", {}, v.name), h("div", { class: "muted small" }, [v.contract && `contrato ${v.contract}`, v.phone].filter(Boolean).join(" · "))) },
@@ -1219,6 +1355,8 @@ async function viewTickets() {
           { t: "Fornecedor", v: (t) => t.vendor_ref || h("span", { class: "muted small" }, "sem protocolo") },
         ], d.tickets, st.state === "abertos" ? "Nenhum chamado em aberto." : "Nenhum chamado com esses filtros.",
         { onRow: (t) => ticketDetail(t.id).catch((e) => toast(e.message, true)) })),
+      portalCard,
+      ...(ordersCard ? [ordersCard] : []),
       vendorCard,
     ];
   });

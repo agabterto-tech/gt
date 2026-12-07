@@ -518,6 +518,10 @@ class ServiceTicket(Base):
     email_status: Mapped[str | None] = mapped_column(String(255))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_by: Mapped[str | None] = mapped_column(String(128))
+    # Integração com o portal do fornecedor: contador informado e resultado do envio pelo portal
+    meter: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(String(40))  # código mostrado no painel da impressora
+    portal_status: Mapped[str | None] = mapped_column(String(255))
 
 
 class TicketEvent(Base):
@@ -531,3 +535,64 @@ class TicketEvent(Base):
     actor: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(20))  # aberto | email | situacao | comentario | protocolo
     note: Mapped[str | None] = mapped_column(String(1000))
+
+
+class PortalAccount(Base):
+    """Login de uma sede no portal do cliente do fornecedor (senha criptografada com Fernet)."""
+
+    __tablename__ = "portal_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vendor_id: Mapped[int | None] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(128), unique=True)  # ex.: Matriz, Hospital, Carlos Botelho
+    base_url: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str] = mapped_column(String(255))
+    password_enc: Mapped[str] = mapped_column(Text)
+    requester_email: Mapped[str | None] = mapped_column(String(255))  # e-mail do solicitante nas OS abertas pelo Bilhetador
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_status: Mapped[str | None] = mapped_column(String(255))
+    updated_by: Mapped[str | None] = mapped_column(String(128))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PortalEquipment(Base):
+    """Equipamento como aparece no portal do fornecedor, ligado à impressora do Bilhetador pelo nº de série."""
+
+    __tablename__ = "portal_equipment"
+    __table_args__ = (UniqueConstraint("account_id", "remote_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    remote_id: Mapped[int] = mapped_column(Integer)
+    serial: Mapped[str] = mapped_column(String(64), index=True)
+    brand: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(128))
+    location: Mapped[str | None] = mapped_column(String(255))
+    asset_tag: Mapped[str | None] = mapped_column(String(64))
+    is_color: Mapped[bool] = mapped_column(Boolean, default=False)
+    printer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    link_manual: Mapped[bool] = mapped_column(Boolean, default=False)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    gone: Mapped[bool] = mapped_column(Boolean, default=False)  # sumiu da lista do portal
+
+
+class PortalOrder(Base):
+    """Ordem de serviço lida do portal (para acompanhar o andamento sem abrir o site)."""
+
+    __tablename__ = "portal_orders"
+    __table_args__ = (UniqueConstraint("account_id", "number"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    status_text: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    model: Mapped[str | None] = mapped_column(String(128))
+    location: Mapped[str | None] = mapped_column(String(255))
+    equipment_remote_id: Mapped[int | None] = mapped_column(Integer)
+    printer_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    ticket_id: Mapped[int | None] = mapped_column(Integer)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

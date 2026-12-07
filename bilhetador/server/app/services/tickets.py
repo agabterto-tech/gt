@@ -61,6 +61,10 @@ def render(db: Session, t: ServiceTicket, *, link: str | None = None) -> tuple[s
             .astimezone(_tz()).strftime("%d/%m/%Y às %H:%M"))]
     if t.kind == "insumo":
         req += [("Insumo", t.supply_name or "—"), ("Quantidade", str(t.quantity or 1))]
+    if t.error_code:
+        req.append(("Código no painel", t.error_code))
+    if t.meter:
+        req.append(("Contador atual", f"{t.meter:,}".replace(",", ".")))
     body = L.paragraph("Prezados, solicitamos o atendimento abaixo. Por favor, respondam a este e-mail informando o "
                        "protocolo de vocês e a previsão de atendimento.")
     body += L.section_title("Solicitação")
@@ -133,6 +137,17 @@ def send(db: Session, t: ServiceTicket, actor: str, settings: Settings | None = 
     return status
 
 
+def dispatch(db: Session, t: ServiceTicket, actor: str, *, email: bool = True, extra_cc: list[str] | None = None) -> None:
+    """Portal do fornecedor primeiro (quando a impressora está ligada a uma sede); e-mail se não der."""
+    from app.services import vendor_portal
+
+    result = vendor_portal.submit_ticket(db, t, actor)
+    if result is not None and result.ok:
+        return
+    if email:
+        send(db, t, actor, extra_cc=extra_cc)
+
+
 def out(db: Session, t: ServiceTicket, *, detail: bool = False) -> dict:
     p = db.get(Printer, t.printer_id) if t.printer_id else None
     v = db.get(Vendor, t.vendor_id) if t.vendor_id else None
@@ -150,9 +165,15 @@ def out(db: Session, t: ServiceTicket, *, detail: bool = False) -> dict:
          "vendor_ref": t.vendor_ref, "opened_by": t.opened_by, "opened_at": opened, "sent_at": t.sent_at,
          "email_status": t.email_status, "resolved_at": t.resolved_at, "resolved_by": t.resolved_by,
          "contact_name": t.contact_name, "contact_phone": t.contact_phone, "alert_key": t.alert_key,
+         "meter": t.meter, "error_code": t.error_code, "portal_status": t.portal_status,
          "hours_open": hours, "sla_hours": v.sla_hours if v else None,
          "sla_breached": bool(v and v.sla_hours and hours > v.sla_hours)}
     if detail:
+        from app.services import vendor_portal
+        link = vendor_portal.link_for(db, t.printer_id)
+        d["portal"] = ({"account": link[1].label, "serial": link[0].serial, "remote_id": link[0].remote_id,
+                        "url": f"{link[1].base_url.rstrip('/')}/cliente/multifuncionais_ordens.php?id={link[0].remote_id}"}
+                       if link else None)
         evs = db.scalars(select(TicketEvent).where(TicketEvent.ticket_id == t.id).order_by(TicketEvent.at)).all()
         d["events"] = [{"at": e.at, "actor": e.actor, "kind": e.kind, "note": e.note} for e in evs]
     return d

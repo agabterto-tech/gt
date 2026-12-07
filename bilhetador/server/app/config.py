@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     alert_supply_warn_pct: int = 15
     alert_supply_crit_pct: int = 5
     alert_agent_silence_minutes: int = 15
+    # Portal do fornecedor: intervalo da sincronização de equipamentos e OS (0 = só manual)
+    portal_sync_minutes: int = 30
 
 
 @lru_cache
