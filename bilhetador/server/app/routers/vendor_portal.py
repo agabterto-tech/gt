@@ -27,6 +27,14 @@ class AccountIn(BaseModel):
     active: bool = True
 
 
+class BulkIn(BaseModel):
+    text: str = Field(min_length=3, max_length=20_000)
+    vendor_id: int | None = None
+    base_url: str = Field(default=futura.DEFAULT_BASE, max_length=255, pattern=r"^https://[\w.-]+(:\d+)?/?$")
+    requester_email: str | None = Field(default=None, max_length=255, pattern=r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
+    dry_run: bool = False
+
+
 class LinkIn(BaseModel):
     printer_id: int | None = None
     automatic: bool = False  # volta a vincular pelo nº de série
@@ -78,6 +86,61 @@ def _save(db: Session, acc: PortalAccount, body: AccountIn, who: Principal) -> d
 def create_account(body: AccountIn, db: Session = Depends(get_db), who: Principal = Depends(require("gerir_impressoras"))) -> dict:
     acc = PortalAccount(password_enc="")
     return _save(db, acc, body, who)
+
+
+@router.post("/accounts/bulk")
+def bulk_accounts(body: BulkIn, db: Session = Depends(get_db), who: Principal = Depends(require("gerir_impressoras"))) -> dict:
+    """Cadastra ou atualiza vários logins de uma vez a partir de uma tabela colada (sede, usuário, senha).
+
+    Atualiza pelo usuário (CNPJ) ou pelo nome da sede. Nunca devolve as senhas.
+    """
+    if body.vendor_id and db.get(Vendor, body.vendor_id) is None:
+        raise HTTPException(422, "Fornecedor não encontrado")
+    rows = svc.parse_bulk(body.text)
+    if not rows:
+        raise HTTPException(422, "Nenhuma linha encontrada")
+    settings = get_settings()
+    existing = list(db.scalars(select(PortalAccount)))
+    by_user = {a.username: a for a in existing}
+    by_label = {a.label.casefold(): a for a in existing}
+    seen_users, seen_labels, out = set(), set(), []
+    now = datetime.now(UTC)
+    for r in rows:
+        item = {"line": r.line, "label": r.label, "username": r.username, "status": "erro", "message": r.error, "id": None}
+        if not r.error and (r.username in seen_users or r.label.casefold() in seen_labels):
+            item["message"] = "repetido na lista"
+        if item["message"]:
+            out.append(item)
+            continue
+        seen_users.add(r.username)
+        seen_labels.add(r.label.casefold())
+        acc = by_user.get(r.username) or by_label.get(r.label.casefold())
+        clash = by_label.get(r.label.casefold())
+        if acc is not None and clash is not None and clash is not acc:
+            item["message"] = f"já existe outra sede com o nome {clash.label}"
+            out.append(item)
+            continue
+        item["status"] = "atualizado" if acc else "novo"
+        if not body.dry_run:
+            if acc is None:
+                acc = PortalAccount(active=True)
+                db.add(acc)
+            acc.label, acc.username = r.label, r.username
+            acc.password_enc = svc.encrypt(settings, r.password)
+            acc.base_url = body.base_url.rstrip("/")
+            acc.vendor_id = body.vendor_id if body.vendor_id is not None else acc.vendor_id
+            if body.requester_email:
+                acc.requester_email = body.requester_email.strip().lower()
+            acc.updated_by, acc.updated_at = who.username, now
+            db.flush()
+            item["id"] = acc.id
+            by_user[acc.username], by_label[acc.label.casefold()] = acc, acc
+        out.append(item)
+    ok = [i for i in out if i["status"] != "erro"]
+    if not body.dry_run and ok:
+        audit(db, who, "portal_acesso_salvo", f"Importação em lote: {len(ok)} login(s): " + ", ".join(i["label"] for i in ok)[:900])
+        db.commit()
+    return {"saved": 0 if body.dry_run else len(ok), "errors": len(out) - len(ok), "rows": out}
 
 
 @router.put("/accounts/{aid}")

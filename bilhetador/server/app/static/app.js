@@ -1241,6 +1241,63 @@ function portalAccountEditor(a, vendors, onDone) {
   } });
 }
 
+function portalBulkImport(vendors, onDone) {
+  const futura = vendors.find((v) => /futura/i.test(v.name));
+  const field = (label, input, hint) => h("label", {}, label, input, hint ? h("small", { class: "hint" }, hint) : null);
+  const text = h("textarea", { rows: 9, maxlength: 20000, spellcheck: "false", class: "mono",
+    placeholder: "Localização\tUsuário\tSenha\nHospital\t00000000000000\t••••••\nPosto\t00000000000000\t••••••" });
+  const vendor = h("select", {}, h("option", { value: "" }, "—"), ...vendors.map((v) => h("option", { value: v.id, selected: v.id === futura?.id }, v.name)));
+  const email = h("input", { type: "email", maxlength: 255, placeholder: "suporte@unimedsaocarlos.com.br" });
+  const err = h("p", { class: "form-error", role: "alert" });
+  const result = h("div", { class: "bulk-result" });
+  const STATUS = { novo: ["sev-ok", "Novo"], atualizado: ["online", "Atualizado"], erro: ["sev-critico", "Erro"] };
+  const body = (dry) => ({ text: text.value, vendor_id: vendor.value ? Number(vendor.value) : null, requester_email: email.value.trim() || null, dry_run: dry });
+  const show = (rows, extra = {}) => result.replaceChildren(table([
+    { t: "Linha", r: true, v: (r) => r.line },
+    { t: "Sede", v: (r) => h("strong", {}, r.label || "—") },
+    { t: "Usuário", v: (r) => r.username || "—" },
+    { t: "Situação", v: (r) => h("div", { class: "wrap-cell" }, pill(...(STATUS[r.status] || ["neutral", r.status])),
+      r.message ? h("div", { class: "muted small" }, r.message) : null,
+      extra[r.id] ? h("div", { class: `small ${/^OK/.test(extra[r.id]) ? "" : "neg"}` }, extra[r.id]) : null) },
+  ], rows, "Nenhuma linha."));
+  const check = h("button", { type: "button", class: "btn", onclick: async () => {
+    err.textContent = "";
+    try { const r = await api("/api/v1/vendor-portal/accounts/bulk", { method: "POST", body: body(true) }); show(r.rows); }
+    catch (e) { err.textContent = e.message; }
+  } }, "Conferir");
+  const go = h("button", { class: "btn primary" }, "Importar e testar");
+  const dlg = h("dialog", { class: "modal wide" });
+  const form = h("form", { class: "modal-body", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; go.disabled = check.disabled = true;
+    try {
+      const r = await api("/api/v1/vendor-portal/accounts/bulk", { method: "POST", body: body(false) });
+      text.value = ""; // a senha não fica na tela depois de salva
+      const tested = {};
+      show(r.rows, tested);
+      for (const row of r.rows.filter((x) => x.id)) {
+        tested[row.id] = "Testando no portal…"; show(r.rows, tested);
+        try { tested[row.id] = (await api(`/api/v1/vendor-portal/accounts/${row.id}/sync`, { method: "POST" })).last_status; }
+        catch (x) { tested[row.id] = x.message; }
+        show(r.rows, tested);
+      }
+      toast(`${r.saved} login(s) salvos${r.errors ? `, ${r.errors} com erro` : ""}.`, r.errors > 0);
+      onDone?.();
+    } catch (x) { err.textContent = x.message; }
+    go.disabled = check.disabled = false;
+  } },
+    h("h2", {}, "Importar logins das sedes"),
+    h("p", { class: "muted" }, "Cole a tabela com sede, usuário (CNPJ) e senha, uma sede por linha, separadas por TAB, como sai do Excel. Sedes já cadastradas são atualizadas pelo CNPJ ou pelo nome. As senhas são criptografadas e não aparecem de novo."),
+    field("Tabela", text),
+    h("div", { class: "form-grid" }, field("Fornecedor", vendor), field("E-mail do solicitante nas OS", email, "Aplicado a todas as sedes da lista. Opcional.")),
+    err, result,
+    h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Fechar"), check, go));
+  dlg.append(form);
+  dlg.addEventListener("close", () => { text.value = ""; dlg.remove(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  text.focus();
+}
+
 async function portalEquipment(acc) {
   const [eqs, printers] = await Promise.all([api(`/api/v1/vendor-portal/equipment?account_id=${acc.id}`), api("/api/v1/printers")]);
   const manage = can("gerir_impressoras");
@@ -1303,7 +1360,8 @@ async function viewTickets() {
       catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "Sincronizar"; }
     };
     const portalCard = card(`Portal da Futura · logins por sede (${accounts.length})`,
-      gerir ? h("button", { class: "btn sm", onclick: () => portalAccountEditor(null, vendors, render) }, "Novo login") : null,
+      gerir ? h("div", { class: "toolbar" }, h("button", { class: "btn sm", onclick: () => portalBulkImport(vendors, render) }, "Importar em lote"),
+        h("button", { class: "btn sm", onclick: () => portalAccountEditor(null, vendors, render) }, "Novo login")) : null,
       table([
         { t: "Sede", v: (a) => h("div", {}, h("strong", {}, a.label), h("div", { class: "muted small" }, [a.username, a.vendor].filter(Boolean).join(" · "))) },
         { t: "Situação", v: (a) => h("div", { class: "wrap-cell" }, !a.active ? pill("sev-desconhecido", "Inativo")
