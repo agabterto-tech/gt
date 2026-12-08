@@ -511,3 +511,7 @@ dialog.sheet .modal-body { gap: 14px; }
 
 .portal-hint { margin: -4px 0 4px; padding: 8px 12px; border-left: 3px solid var(--verde, #00995d); background: rgba(0, 153, 93, .07);
   border-radius: 6px; font-size: .9rem; }
+
+textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; white-space: pre; }
+.bulk-result:empty { display: none; }
+.bulk-result { max-height: 40vh; overflow: auto; }

@@ -237,3 +237,32 @@ def test_maintenance_opens_order_in_portal(admin, db, portal, monkeypatch):
     assert f["os_defeito"].startswith("URGENTE. Papel atolando") and t["protocol"] in f["os_defeito"]
     # repetir não abre outra OS
     assert admin.post(f"/api/v1/tickets/{t['id']}/portal", json={}).status_code == 200 and len(portal.new_orders) == 1
+
+
+BULK = "Localização\tUsuário\tSenha\n" \
+       "Sede Norte\t11.222.333/0001-81\tsegredo1\n" \
+       "Sede Sul\t1122233300018\tsegredo2\n" \
+       "Matriz\tti@sede\tcerta\n" \
+       "\n" \
+       "Linha quebrada\tsó dois\n"
+
+
+def test_bulk_import_validates_and_upserts(admin, db, portal):
+    _, vendor = _setup(admin, db)
+    first = _account(admin, vendor["id"])  # "Matriz" já existe
+    r = admin.post("/api/v1/vendor-portal/accounts/bulk", json={"text": BULK, "vendor_id": vendor["id"], "dry_run": True}).json()
+    assert r["saved"] == 0 and r["errors"] == 2
+    st = {x["label"]: (x["status"], x["message"]) for x in r["rows"]}
+    assert st["Sede Norte"][0] == "novo" and st["Matriz"][0] == "atualizado"
+    assert st["Sede Sul"] == ("erro", "CNPJ inválido (13 dígitos)") and st["Linha quebrada"][0] == "erro"
+    assert admin.get("/api/v1/vendor-portal/accounts").json().__len__() == 1  # simulação não grava
+    r = admin.post("/api/v1/vendor-portal/accounts/bulk", json={"text": BULK, "vendor_id": vendor["id"],
+                                                               "requester_email": "suporte@unimed.test"}).json()
+    assert r["saved"] == 2 and "segredo1" not in str(r)
+    accs = {a["label"]: a for a in admin.get("/api/v1/vendor-portal/accounts").json()}
+    assert set(accs) == {"Matriz", "Sede Norte"} and accs["Sede Norte"]["username"] == "11222333000181"
+    assert accs["Matriz"]["id"] == first["id"] and accs["Matriz"]["requester_email"] == "suporte@unimed.test"
+    row = db.get(PortalAccount, accs["Sede Norte"]["id"])
+    assert "segredo1" not in row.password_enc and vendor_portal.decrypt(vendor_portal.get_settings(), row.password_enc) == "segredo1"
+    dup = admin.post("/api/v1/vendor-portal/accounts/bulk", json={"text": "Sede A\t11222333000181\tx\nSede B\t11222333000181\ty"}).json()
+    assert dup["rows"][1]["message"] == "repetido na lista"

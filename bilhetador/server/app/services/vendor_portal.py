@@ -56,6 +56,51 @@ def client(acc: PortalAccount, settings: Settings | None = None) -> futura.Futur
     return futura.FuturaClient(acc.username, pw, acc.base_url, transport=transport)
 
 
+def cnpj_valid(digits: str) -> bool:
+    if len(digits) != 14 or not digits.isdigit() or len(set(digits)) == 1:
+        return False
+
+    def dv(base: str, weights: list[int]) -> str:
+        r = sum(int(x) * w for x, w in zip(base, weights)) % 11
+        return "0" if r < 2 else str(11 - r)
+
+    w1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+    return digits[12] == dv(digits[:12], w1) and digits[13] == dv(digits[:13], [6] + w1)
+
+
+@dataclass(frozen=True)
+class BulkRow:
+    line: int
+    label: str
+    username: str
+    password: str
+    error: str | None = None
+
+
+def parse_bulk(text: str) -> list[BulkRow]:
+    """Linhas "Sede<TAB>Usuário<TAB>Senha" (também aceita ; ou 2+ espaços). Ignora o cabeçalho e linhas vazias."""
+    rows = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in (raw.split("\t") if "\t" in raw else re.split(r";|\s{2,}", line)) if p.strip()]
+        if len(parts) >= 2 and re.match(r"(?i)^(usu[aá]rio|login|cnpj)$", parts[1]):  # cabeçalho
+            continue
+        if len(parts) != 3:
+            rows.append(BulkRow(n, parts[0] if parts else "", "", "", "esperado: sede, usuário e senha separados por TAB"))
+            continue
+        label, user, pw = parts
+        digits = re.sub(r"\D", "", user)
+        error = None
+        if digits and len(digits) == len(re.sub(r"[.\-/\s]", "", user)) and not cnpj_valid(digits):
+            error = f"CNPJ inválido ({len(digits)} dígitos)" if len(digits) != 14 else "CNPJ inválido (dígito verificador)"
+        elif len(label) < 2 or len(label) > 128:
+            error = "nome da sede deve ter de 2 a 128 caracteres"
+        rows.append(BulkRow(n, label, digits or user, pw, error))
+    return rows
+
+
 def norm_serial(s: str | None) -> str:
     return re.sub(r"[^0-9A-Z]", "", (s or "").upper())
 
