@@ -41,28 +41,31 @@
         <img src="/static/logo.svg" alt="" width="36" height="36">
         <div><strong>Bilhetador</strong><span>Unimed São Carlos</span></div>
       </div>
-      <nav id="nav">
-        <a href="#meu" data-view="meu" hidden>Meu consumo</a>
-        <a href="#painel" data-view="painel" data-perm="ver_relatorios">Painel</a>
-        <a href="#extrato" data-view="extrato" data-perm="ver_relatorios">Extrato de impressões</a>
-        <a href="#relatorios" data-view="relatorios" data-perm="ver_relatorios">Relatórios</a>
-        <a href="#agendados" data-view="agendados" data-perm="agendar_relatorios">Relatórios agendados</a>
-        <a href="#cotas" data-view="cotas" data-perm="ver_relatorios">Cotas</a>
-        <a href="#controle" data-view="controle" data-perm="gerir_regras liberar_impressoes">Controle de impressão</a>
-        <a href="#reembolsos" data-view="reembolsos" data-perm="gerir_reembolsos">Reembolsos<b class="nav-badge" id="badge-refunds" hidden></b></a>
-        <a href="#insumos" data-view="insumos">Insumos</a>
-        <a href="#alertas" data-view="alertas">Alertas<b class="nav-badge" id="badge-alerts" hidden></b></a>
-        <a href="#chamados" data-view="chamados">Chamados</a>
-        <span class="nav-label">Cadastros</span>
-        <a href="#impressoras" data-view="impressoras">Impressoras e tarifas</a>
-        <a href="#usuarios" data-view="usuarios">Usuários</a>
-        <a href="#grupos" data-view="grupos">Grupos</a>
-        <a href="#setores" data-view="setores">Setores</a>
-        <a href="#servidores" data-view="servidores">Servidores</a>
-        <span class="nav-label" data-perm="ver_auditoria gerir_acessos">Segurança</span>
-        <a href="#auditoria" data-view="auditoria" data-perm="ver_auditoria">Auditoria</a>
-        <a href="#acessos" data-view="acessos" data-perm="gerir_acessos">Acessos e permissões</a>
-        <a href="#identidade" data-view="identidade" data-perm="gerir_acessos">Identidade dos relatórios</a>
+      <nav id="nav" aria-label="Menu principal">
+        <a href="#meu" data-view="meu" data-cat="analise" hidden><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-4 0-8 2-8 5v1h16v-1c0-3-4-5-8-5z"/></svg></span><span class="nav-text">Meu consumo</span></a>
+        <span class="nav-label" data-cat="analise" data-perm="ver_relatorios agendar_relatorios">Análise</span>
+        <a href="#painel" data-view="painel" data-cat="analise" data-perm="ver_relatorios"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg></span><span class="nav-text">Painel</span></a>
+        <a href="#extrato" data-view="extrato" data-cat="analise" data-perm="ver_relatorios"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6V2zm8 1.5V8h4.5L14 3.5zM8 12h8v1.6H8V12zm0 4h8v1.6H8V16z"/></svg></span><span class="nav-text">Extrato de impressões</span></a>
+        <a href="#relatorios" data-view="relatorios" data-cat="analise" data-perm="ver_relatorios"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V10h3v10H4zm6.5 0V4h3v16h-3zM17 20v-7h3v7h-3z"/></svg></span><span class="nav-text">Relatórios</span></a>
+        <a href="#agendados" data-view="agendados" data-cat="analise" data-perm="agendar_relatorios"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zM5 9h14v11H5V9zm6 2v4.4l3.2 1.9.8-1.3-2.5-1.5V11H11z"/></svg></span><span class="nav-text">Relatórios agendados</span></a>
+        <span class="nav-label" data-cat="controle" data-perm="ver_relatorios gerir_regras liberar_impressoes gerir_reembolsos">Controle</span>
+        <a href="#cotas" data-view="cotas" data-cat="controle" data-perm="ver_relatorios"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10h-10V2zm2 0v8h8a10 10 0 0 0-8-8z"/></svg></span><span class="nav-text">Cotas</span></a>
+        <a href="#controle" data-view="controle" data-cat="controle" data-perm="gerir_regras liberar_impressoes"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 2h12v5H6V2zM4 9h16a2 2 0 0 1 2 2v6h-4v5H6v-5H2v-6a2 2 0 0 1 2-2zm4 6v5h8v-5H8z"/></svg></span><span class="nav-text">Controle de impressão</span></a>
+        <a href="#reembolsos" data-view="reembolsos" data-cat="controle" data-perm="gerir_reembolsos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4V1L7 5.5 12 10V6.5a5.5 5.5 0 1 1-5.5 5.5H4a8 8 0 1 0 8-8z"/></svg></span><span class="nav-text">Reembolsos</span><b class="nav-badge" id="badge-refunds" hidden></b></a>
+        <span class="nav-label" data-cat="suprimentos">Suprimentos</span>
+        <a href="#insumos" data-view="insumos" data-cat="suprimentos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2s-6 6.6-6 11a6 6 0 0 0 12 0c0-4.4-6-11-6-11zm0 15.5A3.5 3.5 0 0 1 8.5 14h2a1.5 1.5 0 0 0 1.5 1.5v2z"/></svg></span><span class="nav-text">Insumos</span></a>
+        <a href="#alertas" data-view="alertas" data-cat="suprimentos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2z"/></svg></span><span class="nav-text">Alertas</span><b class="nav-badge" id="badge-alerts" hidden></b></a>
+        <a href="#chamados" data-view="chamados" data-cat="suprimentos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z"/></svg></span><span class="nav-text">Chamados</span></a>
+        <span class="nav-label" data-cat="cadastros">Cadastros</span>
+        <a href="#impressoras" data-view="impressoras" data-cat="cadastros"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 3H6v4h12V3zm1 5H5a3 3 0 0 0-3 3v6h4v4h12v-4h4v-6a3 3 0 0 0-3-3zm-3 11H8v-5h8v5zm3-7a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg></span><span class="nav-text">Impressoras e tarifas</span></a>
+        <a href="#usuarios" data-view="usuarios" data-cat="cadastros"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.7 0-7 1.3-7 4v2h14v-2c0-2.7-4.3-4-7-4zm8 0c-.3 0-.7 0-1.1.1 1.3.9 2.1 2.2 2.1 3.9v2h6v-2c0-2.7-4.3-4-7-4z"/></svg></span><span class="nav-text">Usuários</span></a>
+        <a href="#grupos" data-view="grupos" data-cat="cadastros"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5zm-8.2 9L2 12l10 5 10-5-1.8-1L12 15l-8.2-4zm0 5L2 17l10 5 10-5-1.8-1L12 20l-8.2-4z"/></svg></span><span class="nav-text">Grupos</span></a>
+        <a href="#setores" data-view="setores" data-cat="cadastros"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 7V3H2v18h20V7H12zM6 19H4v-2h2v2zm0-4H4v-2h2v2zm0-4H4V9h2v2zm0-4H4V5h2v2zm4 12H8v-2h2v2zm0-4H8v-2h2v2zm0-4H8V9h2v2zm0-4H8V5h2v2zm10 12h-8v-2h2v-2h-2v-2h2v-2h-2V9h8v10zm-2-8h-2v2h2v-2zm0 4h-2v2h2v-2z"/></svg></span><span class="nav-text">Setores</span></a>
+        <a href="#servidores" data-view="servidores" data-cat="cadastros"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3h18v7H3V3zm0 11h18v7H3v-7zm3-8.5v2h2v-2H6zm0 11v2h2v-2H6z"/></svg></span><span class="nav-text">Servidores</span></a>
+        <span class="nav-label" data-cat="seguranca" data-perm="ver_auditoria gerir_acessos">Segurança</span>
+        <a href="#auditoria" data-view="auditoria" data-cat="seguranca" data-perm="ver_auditoria"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg></span><span class="nav-text">Auditoria</span></a>
+        <a href="#acessos" data-view="acessos" data-cat="seguranca" data-perm="gerir_acessos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.5 3.8 10.7 9 12 5.2-1.3 9-6.5 9-12V5l-9-4zm0 6a2.5 2.5 0 0 1 1 4.8V15h-2v-3.2A2.5 2.5 0 0 1 12 7z"/></svg></span><span class="nav-text">Acessos e permissões</span></a>
+        <a href="#identidade" data-view="identidade" data-cat="seguranca" data-perm="gerir_acessos"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.1-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.7-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg></span><span class="nav-text">Identidade dos relatórios</span></a>
       </nav>
       <div class="me">
         <div class="avatar" id="me-avatar"></div>

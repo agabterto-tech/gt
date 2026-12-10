@@ -64,15 +64,42 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(-
 
 /* ---------- shell ---------- */
 .shell { display: grid; grid-template-columns: 264px 1fr; min-height: 100vh; }
-.sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 24px; padding: 24px 16px;
+.sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 16px; padding: 24px 16px;
   background: linear-gradient(180deg, var(--verde-escuro) 0%, var(--verde-profundo) 100%); color: #d8ece5; }
-.sidebar .brand strong { color: #fff; }
+.sidebar .brand { padding: 0 6px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
+.sidebar .brand strong { color: #fff; letter-spacing: -.01em; }
 .sidebar .brand span { color: #9fc9bb; }
-.sidebar nav { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
-.sidebar nav a { color: #d8ece5; text-decoration: none; padding: 10px 14px; border-radius: 10px; font-weight: 500; font-size: 14px; }
-.sidebar nav a:hover { background: rgba(255,255,255,.08); color: #fff; }
-.sidebar nav a.active { background: var(--verde); color: #fff; box-shadow: inset 3px 0 0 var(--verde-claro); }
-.nav-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #8fbcae; padding: 18px 14px 6px; }
+/* menu lateral por categorias — cada categoria usa uma cor da paleta institucional Unimed */
+.sidebar nav { display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; margin: 0 -6px; padding: 0 6px 8px;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.18) transparent; }
+[data-cat="analise"]     { --cat: var(--verde-claro); }
+[data-cat="controle"]    { --cat: var(--amarelo); }
+[data-cat="suprimentos"] { --cat: var(--laranja); }
+[data-cat="cadastros"]   { --cat: #7fd6b5; }   /* tom claro do Verde Unimed, legível sobre o fundo escuro */
+[data-cat="seguranca"]   { --cat: #ff7a9a; }   /* tom claro do Rosa Unimed, legível sobre o fundo escuro */
+.nav-label { display: flex; align-items: center; gap: 10px; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .12em; color: #a9cfc2; padding: 16px 10px 6px; }
+.nav-label::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--cat, #8fbcae);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cat, #8fbcae) 22%, transparent); flex: none; }
+.nav-label::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(255,255,255,.14), transparent); }
+.nav-label:first-child, .nav-label:first-of-type { padding-top: 6px; }
+.sidebar nav a { position: relative; display: flex; align-items: center; gap: 12px; color: #d8ece5; text-decoration: none;
+  padding: 6px 12px 6px 8px; border-radius: 11px; font-weight: 500; font-size: 13.5px; line-height: 1.25;
+  transition: background .15s ease, color .15s ease; }
+.nav-ico { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 8px;
+  background: color-mix(in srgb, var(--cat, #fff) 14%, transparent); color: var(--cat, #fff);
+  transition: background .15s ease, color .15s ease; }
+.nav-ico svg { width: 16px; height: 16px; fill: currentColor; }
+.nav-text { flex: 1; min-width: 0; }
+.sidebar nav a:hover { background: rgba(255,255,255,.07); color: #fff; }
+.sidebar nav a:hover .nav-ico { background: color-mix(in srgb, var(--cat, #fff) 24%, transparent); }
+.sidebar nav a:focus-visible { outline: 2px solid var(--cat, var(--verde-claro)); outline-offset: 1px; }
+.sidebar nav a.active { color: #fff; font-weight: 600;
+  background: linear-gradient(90deg, rgba(0,153,93,.95) 0%, rgba(0,153,93,.55) 100%);
+  box-shadow: 0 6px 18px rgba(0,0,0,.18), inset 0 0 0 1px rgba(255,255,255,.08); }
+.sidebar nav a.active::before { content: ""; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 4px;
+  border-radius: 0 4px 4px 0; background: var(--cat, var(--verde-claro)); }
+.sidebar nav a.active .nav-ico { background: var(--cat, var(--verde-claro)); color: var(--verde-profundo); }
 .me { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.07); }
 .me strong { display: block; color: #fff; font-size: 13px; }
 .me span { font-size: 11px; color: #9fc9bb; }
@@ -279,7 +306,8 @@ dialog.modal::backdrop { background: rgba(6, 63, 57, .55); backdrop-filter: blur
 .alert-card p { margin: 4px 0 0; font-size: 13px; color: var(--texto); } .alert-card ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 .alert-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #fff; padding: 4px 9px; border-radius: 6px; height: fit-content; flex: none; }
 .alert-card.critico .alert-tag { background: #d6103f; } .alert-card.atencao .alert-tag { background: #e8710a; }
-.nav-badge { margin-left: 8px; background: #d6103f; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 11px; }
+.nav-badge { margin-left: 8px; background: #d6103f; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 11px;
+  font-weight: 700; box-shadow: 0 0 0 2px rgba(6,63,57,.6); }
 .alert-list + .card, .card + .card { margin-top: 18px; }
 @media (max-width: 640px) { .alert-card { flex-direction: column; gap: 8px; } .pgrid { grid-template-columns: 1fr; } }
 
