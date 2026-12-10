@@ -94,6 +94,10 @@ async def security_headers(request: Request, call_next):
             response.headers.setdefault(k, v)
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    elif not request.url.path.startswith("/agent"):
+        # Painel e /static: o navegador sempre revalida (ETag), então
+        # uma atualização do servidor aparece sem precisar de Ctrl+F5.
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
