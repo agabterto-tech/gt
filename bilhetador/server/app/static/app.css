@@ -1073,3 +1073,81 @@ dialog.modal::backdrop { backdrop-filter: none; }
 .login-card { box-shadow: none; border-right: 1px solid var(--linha-forte); }
 .login-card .btn.primary { box-shadow: none; }
 .skeleton { border-radius: var(--raio); }
+
+/* =====================================================================
+   Layout completo · menu recolhível em trilho de ícones + painel em grade
+   O menu fica com 72 px (só ícones), abre ao passar o mouse ou com o
+   teclado, e o botão ao lado da marca o mantém aberto. No celular segue
+   a gaveta de sempre. Rotas e permissões não mudam.
+   ===================================================================== */
+.pin-btn { display: none; color: #cfe7de; margin-left: auto; flex: none; transition: transform .2s var(--ease); }
+.pin-btn:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.pin-btn:focus-visible { outline: 2px solid var(--verde-claro); outline-offset: 1px; }
+.brand-text { min-width: 0; }
+.sidebar .brand, .me { overflow: hidden; }
+.sidebar nav a, .nav-label, .brand-text, .me > div:nth-child(2) { white-space: nowrap; }
+
+@media (min-width: 901px) {
+  :root { --trilho: 72px; --menu: 264px; }
+  .shell { display: block; padding-left: var(--trilho); transition: padding-left .22s var(--ease); }
+  .shell.nav-pinned { padding-left: var(--menu); }
+  .sidebar { position: fixed; z-index: 30; inset: 0 auto 0 0; width: var(--trilho); height: 100vh; padding: 20px 12px;
+    overflow: hidden; transition: width .22s var(--ease), box-shadow .22s var(--ease); }
+  .sidebar:hover, .sidebar:focus-within, .shell.nav-pinned .sidebar { width: var(--menu); }
+  .shell:not(.nav-pinned) .sidebar:hover, .shell:not(.nav-pinned) .sidebar:focus-within { box-shadow: 12px 0 40px rgba(4, 48, 43, .28); }
+  .pin-btn { display: inline-grid; place-items: center; }
+  .shell.nav-pinned .pin-btn { transform: rotate(180deg); }
+
+  /* fechado: some o texto, ficam ícones centralizados no trilho */
+  .sidebar .brand { padding: 0 0 16px 6px; gap: 14px; }
+  .sidebar .brand img { width: 36px; height: 36px; flex: none; }
+  .sidebar nav { margin: 0 -12px; padding: 0 12px 8px; overflow-x: hidden; }
+  .sidebar nav a { padding: 7px 10px 7px 12px; gap: 14px; }
+  .sidebar nav a.active::before { left: -12px; }
+  .nav-text, .brand-text, .pin-btn, .nav-label, .me > div:nth-child(2), #logout { transition: opacity .15s var(--ease); }
+  .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) :is(.nav-text, .brand-text, .pin-btn, .me > div:nth-child(2), #logout) {
+    opacity: 0; pointer-events: none; }
+  .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-label { font-size: 0; padding: 10px 0 6px 21px; }
+  .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-label::before { width: 6px; height: 6px; }
+  .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-badge {
+    position: absolute; left: 30px; top: 1px; margin: 0; padding: 0 5px; font-size: 10px; line-height: 16px; }
+  .me { padding: 8px 6px; gap: 12px; }
+  .me .avatar { flex: none; }
+
+  /* a barra superior acompanha a largura do conteúdo */
+  .topbar { margin-left: -32px; margin-right: -32px; }
+}
+
+/* ---------- painel em grade ---------- */
+.bento { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+.bento > .card { margin: 0; min-width: 0; }
+.live-bento { grid-template-areas: "chart chart feed" "printers env feed"; }
+.period-bento { grid-template-areas: "bars bars donut" "servers servers servers"; }
+.a-chart { grid-area: chart; } .a-feed { grid-area: feed; } .a-printers { grid-area: printers; } .a-env { grid-area: env; }
+.a-bars { grid-area: bars; } .a-donut { grid-area: donut; } .a-servers { grid-area: servers; }
+
+/* atividade ao vivo: coluna à direita com rolagem própria */
+.a-feed { display: flex; flex-direction: column; }
+.a-feed .feed { flex: 1; min-height: 0; max-height: 820px; overflow-y: auto; margin-right: -8px; padding-right: 4px; }
+.a-feed .fitem { grid-template-columns: 42px 1fr auto; }
+/* impressoras de hoje em lista compacta */
+.a-printers .pline { padding-top: 8px; padding-bottom: 8px; }
+.a-printers .pname small { font-size: var(--fs-xs); }
+.a-donut .donut-wrap { height: 100%; align-content: center; }
+/* saúde da coleta: servidores lado a lado */
+.a-servers .servers { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+@media (max-width: 1200px) {
+  .live-bento { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "chart chart" "printers env" "feed feed"; }
+  .a-feed .feed { max-height: 520px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .period-bento { grid-template-columns: 1fr; grid-template-areas: "bars" "donut" "servers"; }
+}
+@media (max-width: 720px) {
+  .live-bento { grid-template-columns: 1fr; grid-template-areas: "chart" "printers" "feed" "env"; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 420px) { .kpis { grid-template-columns: 1fr; } }

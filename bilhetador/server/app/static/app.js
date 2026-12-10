@@ -347,6 +347,7 @@ async function render() {
 }
 
 /* ---------- componentes ---------- */
+const area = (el, name) => { el.classList.add(`a-${name}`); return el; }; // posição do cartão na grade do painel
 const card = (title, actions, ...body) => h("section", { class: "card" },
   h("div", { class: "card-head" }, h("h2", {}, title), actions || null), ...body);
 
@@ -587,25 +588,24 @@ function liveBody(d) {
   const pShown = printers.slice(0, 8);
   return [
     todayBand(d),
-    h("div", { class: "grid two" },
-      card("Páginas por dia nos últimos 30 dias", null, lineChart(d.last30)),
+    h("div", { class: "bento live-bento" },
+      area(card("Páginas por dia nos últimos 30 dias", null, lineChart(d.last30)), "chart"),
       Object.assign(card("Impacto ambiental", null, h("div", { class: "slist" },
         line("leaf", "Árvores", fmtNum1.format(env.trees)),
         line("co2", "CO₂ emitido", `${fmtNum1.format(env.co2_kg)} kg`),
         line("bulb", "Horas de lâmpada de 60 W", int(env.bulb_hours))),
         h("p", { class: "muted small", title: `${int(env.factors.sheets_per_tree)} folhas por árvore · ${env.factors.co2_g_per_sheet} g CO₂ e ${env.factors.wh_per_sheet} Wh por folha` },
-          `Estimativa sobre ${int(env.sheets)} folhas${env.since ? ` desde ${new Date(env.since).toLocaleDateString("pt-BR")}` : ""}.`)), { className: "card env" })),
-    h("div", { class: "grid halves" },
-      card("Impressoras mais usadas hoje", h("a", { class: "btn sm", href: "#impressoras" }, "Ver todas"), pShown.length ? h("div", { class: "plist" }, pShown.map((p) =>
+          `Estimativa sobre ${int(env.sheets)} folhas${env.since ? ` desde ${new Date(env.since).toLocaleDateString("pt-BR")}` : ""}.`)), { className: "card env a-env" }),
+      area(card("Impressoras mais usadas hoje", h("a", { class: "btn sm", href: "#impressoras" }, "Ver todas"), pShown.length ? h("div", { class: "plist" }, pShown.map((p) =>
         h("a", { class: "pline", href: "#extrato", onclick: () => Object.assign(fs("jobs"), { printer_id: String(p.id), page: 1 }) },
           h("span", { class: "pname" }, h("strong", {}, p.name), h("small", { class: "muted" }, [p.server, p.location].filter(Boolean).join(" · "))),
-          h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")),
-      card("Atividade em tempo real", h("span", { class: "live-tag", title: "Atualiza a cada 30 segundos" }, h("i", { "aria-hidden": "true" }), "Ao vivo"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
+          h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")), "printers"),
+      area(card("Atividade em tempo real", h("span", { class: "live-tag", title: "Atualiza a cada 30 segundos" }, h("i", { "aria-hidden": "true" }), "Ao vivo"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
         h("button", { type: "button", class: "fitem", onclick: () => openJob(j) },
           h("span", { class: "ftime" }, new Date(j.printed_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })),
           h("span", { class: "fbody" }, h("strong", {}, j.display_name || j.username), ` imprimiu ${int(j.total_pages)} pág. em `, h("strong", {}, j.printer),
             j.document ? h("small", { class: "muted" }, j.document) : null),
-          j.color ? pill("cor", "Cor") : pill("neutral", "PB")))) : h("p", { class: "empty" }, "Nenhuma impressão desde ontem."))),
+          j.color ? pill("cor", "Cor") : pill("neutral", "PB")))) : h("p", { class: "empty" }, "Nenhuma impressão desde ontem.")), "feed")),
   ];
 }
 async function dashboardBody(st) {
@@ -617,20 +617,20 @@ async function dashboardBody(st) {
       kpi("Custo estimado", money(k.cost), delta(Number(k.cost), Number(p.cost))),
       kpi("Trabalhos", int(k.jobs), delta(k.jobs, p.jobs)),
       kpi("Usuários ativos", int(k.active_users), h("span", { class: "delta flat" }, `${int(k.active_printers)} impressoras em uso`))),
-    h("div", { class: "grid two" },
-      card("Páginas por dia", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"),
-        h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)),
-      card("Composição", null, h("div", { class: "donut-wrap" }, donut(k.mono_pages, k.color_pages),
+    h("div", { class: "bento period-bento" },
+      area(card("Páginas por dia", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"),
+        h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)), "bars"),
+      area(card("Composição", null, h("div", { class: "donut-wrap" }, donut(k.mono_pages, k.color_pages),
         h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), `${int(k.mono_pages)} PB`),
-          h("span", {}, h("i", { style: "background:#b1d34b" }), `${int(k.color_pages)} cor`))))),
+          h("span", {}, h("i", { style: "background:#b1d34b" }), `${int(k.color_pages)} cor`)))), "donut"),
+      area(card("Saúde da coleta", null, h("div", { class: "servers" }, d.servers.length ? d.servers.map((sv) => h("div", { class: "server" },
+      h("span", { class: "dot" + (sv.online ? " on" : "") }),
+      h("div", {}, h("strong", {}, sv.name), h("span", {}, `Agente ${sv.agent_version || "?"} · último contato ${sv.last_seen_at ? fmtDateTime.format(new Date(sv.last_seen_at)) : "nunca"}`)),
+      pill(sv.online ? "online" : "offline", sv.online ? "Online" : "Sem contato"))) : h("p", { class: "empty" }, "Nenhum servidor cadastrado."))), "servers")),
     h("div", { class: "grid three" },
       card("Top usuários", null, rankList(d.top_users, { sub: (r) => r.detail })),
       card("Top setores", null, rankList(d.top_departments, { sub: (r) => r.detail && `CC ${r.detail}` })),
       card("Top impressoras", null, rankList(d.top_printers, { sub: (r) => r.detail }))),
-    card("Saúde da coleta", null, h("div", { class: "servers" }, d.servers.length ? d.servers.map((sv) => h("div", { class: "server" },
-      h("span", { class: "dot" + (sv.online ? " on" : "") }),
-      h("div", {}, h("strong", {}, sv.name), h("span", {}, `Agente ${sv.agent_version || "?"} · último contato ${sv.last_seen_at ? fmtDateTime.format(new Date(sv.last_seen_at)) : "nunca"}`)),
-      pill(sv.online ? "online" : "offline", sv.online ? "Online" : "Sem contato"))) : h("p", { class: "empty" }, "Nenhum servidor cadastrado."))),
   ];
 }
 
@@ -2605,5 +2605,14 @@ function alertDetail(a, reload) {
 }
 
 $("#menu")?.addEventListener("click", () => $("#shell").classList.toggle("nav-open"));
+/* menu recolhível: trilho de ícones que abre ao passar o mouse; o botão fixa aberto (preferência local) */
+function setPinned(on) {
+  $("#shell").classList.toggle("nav-pinned", on);
+  const pin = $("#pin");
+  if (pin) { pin.setAttribute("aria-pressed", String(on)); pin.title = pin.ariaLabel = on ? "Recolher o menu" : "Manter o menu aberto"; }
+  try { localStorage.setItem("bilhetador.menu", on ? "aberto" : "recolhido"); } catch { /* armazenamento indisponível */ }
+}
+$("#pin")?.addEventListener("click", () => setPinned(!$("#shell").classList.contains("nav-pinned")));
+try { setPinned(localStorage.getItem("bilhetador.menu") === "aberto"); } catch { setPinned(false); }
 $("#scrim")?.addEventListener("click", () => $("#shell").classList.remove("nav-open"));
 boot();
