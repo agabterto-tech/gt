@@ -32,6 +32,8 @@ function s(tag, attrs = {}, ...children) {
   for (const c of children.flat()) if (c != null) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return el;
 }
+/* cor atual de um token do tema (gráficos SVG não leem var() em atributos) */
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const iso = (d) => d.toISOString().slice(0, 10);
 const localIso = (d) => iso(new Date(d.getTime() - d.getTimezoneOffset() * 60000));
 const money = (v) => fmtMoney.format(Number(v || 0));
@@ -396,11 +398,11 @@ function stackedBars(days) {
   const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
   const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
     "aria-label": "Páginas por dia, PB e colorido" });
-  const gMono = gradient(svg, [[0, "#00b36d"], [1, "#0a5f55"]]);
-  const gColor = gradient(svg, [[0, "#c9e46a"], [1, "#94b83a"]]);
+  const gMono = gradient(svg, [[0, cssVar("--verde")], [1, cssVar("--verde-escuro")]]);
+  const gColor = gradient(svg, [[0, cssVar("--verde-claro")], [1, cssVar("--verde-claro")]]);
   for (let i = 0; i <= 4; i++) {
     const v = (max / 4) * i, yy = y(v);
-    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e6eeeb", "stroke-dasharray": i ? "2 6" : "" }),
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: cssVar("--linha"), "stroke-dasharray": i ? "2 6" : "" }),
       s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
   }
   const every = Math.ceil(days.length / 10);
@@ -419,11 +421,11 @@ function stackedBars(days) {
 function donut(mono, color) {
   const total = mono + color || 1, R = 70, C = 2 * Math.PI * R, frac = color / total;
   const svg = s("svg", { viewBox: "0 0 200 200", width: 200, height: 200, role: "img", "aria-label": "Proporção PB e cor", class: "donut" });
-  const gMono = gradient(svg, [[0, "#00b36d"], [1, "#0a5f55"]], { x2: 1 });
+  const gMono = gradient(svg, [[0, cssVar("--verde")], [1, cssVar("--verde-escuro")]], { x2: 1 });
   svg.append(
-    s("circle", { cx: 100, cy: 100, r: R + 20, fill: "none", stroke: "#e6f5ee", "stroke-width": 1, "stroke-dasharray": "2 5" }),
+    s("circle", { cx: 100, cy: 100, r: R + 20, fill: "none", stroke: cssVar("--verde-suave"), "stroke-width": 1, "stroke-dasharray": "2 5" }),
     s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: gMono, "stroke-width": 22 }),
-    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#b1d34b", "stroke-width": 22,
+    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: cssVar("--verde-claro"), "stroke-width": 22,
       "stroke-dasharray": `${frac * C} ${C}`, transform: "rotate(-90 100 100)", "stroke-linecap": frac ? "round" : "butt" }),
     s("text", { x: 100, y: 100, "text-anchor": "middle", class: "donut-center" }, `${fmtPct.format(frac * 100)}%`),
     s("text", { x: 100, y: 122, "text-anchor": "middle" }, "colorido"));
@@ -535,11 +537,11 @@ function lineChart(days) {
   const x = (i) => P.l + (i * (W - P.l - P.r)) / Math.max(1, days.length - 1);
   const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
   const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Páginas por dia nos últimos 30 dias" });
-  const gArea = gradient(svg, [[0, "#00995d", 0.28], [1, "#00995d", 0]]);
-  const gLine = gradient(svg, [[0, "#0a5f55"], [0.6, "#00995d"], [1, "#b1d34b"]], { x2: 1, y2: 0 });
+  const gArea = gradient(svg, [[0, cssVar("--verde"), 0.28], [1, cssVar("--verde"), 0]]);
+  const gLine = gradient(svg, [[0, cssVar("--verde-escuro")], [0.6, cssVar("--verde")], [1, cssVar("--verde-claro")]], { x2: 1, y2: 0 });
   for (let i = 0; i <= 4; i++) {
     const v = (max / 4) * i, yy = y(v);
-    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e6eeeb", "stroke-dasharray": i ? "2 6" : "" }),
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: cssVar("--linha"), "stroke-dasharray": i ? "2 6" : "" }),
       s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
   }
   const pts = days.map((d, i) => `${x(i)},${y(d.pages)}`).join(" ");
@@ -548,7 +550,7 @@ function lineChart(days) {
   days.forEach((d, i) => {
     svg.append(s("g", { class: "pt" }, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.pages)} páginas · ${money(d.cost)}`),
       s("circle", { cx: x(i), cy: y(d.pages), r: 10, fill: "transparent" }),
-      s("circle", { class: "pt-dot", cx: x(i), cy: y(d.pages), r: 3.5, fill: "#fff", stroke: "#00995d", "stroke-width": 2 })));
+      s("circle", { class: "pt-dot", cx: x(i), cy: y(d.pages), r: 3.5, fill: cssVar("--superficie"), stroke: cssVar("--verde"), "stroke-width": 2 })));
     if (i % 5 === 0 || i === days.length - 1) svg.append(s("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
   });
   return svg;
@@ -618,11 +620,11 @@ async function dashboardBody(st) {
       kpi("Trabalhos", int(k.jobs), delta(k.jobs, p.jobs)),
       kpi("Usuários ativos", int(k.active_users), h("span", { class: "delta flat" }, `${int(k.active_printers)} impressoras em uso`))),
     h("div", { class: "bento period-bento" },
-      area(card("Páginas por dia", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"),
-        h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)), "bars"),
+      area(card("Páginas por dia", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--verde)" }), "PB"),
+        h("span", {}, h("i", { style: "background:var(--verde-claro)" }), "Colorido")), stackedBars(d.daily)), "bars"),
       area(card("Composição", null, h("div", { class: "donut-wrap" }, donut(k.mono_pages, k.color_pages),
-        h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), `${int(k.mono_pages)} PB`),
-          h("span", {}, h("i", { style: "background:#b1d34b" }), `${int(k.color_pages)} cor`)))), "donut"),
+        h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--verde)" }), `${int(k.mono_pages)} PB`),
+          h("span", {}, h("i", { style: "background:var(--verde-claro)" }), `${int(k.color_pages)} cor`)))), "donut"),
       area(card("Saúde da coleta", null, h("div", { class: "servers" }, d.servers.length ? d.servers.map((sv) => h("div", { class: "server" },
       h("span", { class: "dot" + (sv.online ? " on" : "") }),
       h("div", {}, h("strong", {}, sv.name), h("span", {}, `Agente ${sv.agent_version || "?"} · último contato ${sv.last_seen_at ? fmtDateTime.format(new Date(sv.last_seen_at)) : "nunca"}`)),
@@ -983,7 +985,7 @@ async function viewUserDetail() {
       kpi("Cota mensal", quota ? `${fmtPct.format((100 * m.pages) / quota)}%` : "Sem cota", h("span", { class: "delta flat" }, quota ? `${int(m.pages)} de ${int(quota)} páginas` : "Defina em Editar")),
       kpi("Saldo", u.balance == null ? "—" : money(u.balance), h("span", { class: "delta flat" }, u.balance == null ? "Sem créditos lançados" : "Créditos menos impressões"))),
     h("div", { class: "grid two" },
-      card("Páginas por dia (30 dias)", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "PB"), h("span", {}, h("i", { style: "background:#b1d34b" }), "Colorido")), stackedBars(d.daily)),
+      card("Páginas por dia (30 dias)", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--verde)" }), "PB"), h("span", {}, h("i", { style: "background:var(--verde-claro)" }), "Colorido")), stackedBars(d.daily)),
       card("Impressoras mais usadas", null, rankList(d.top_printers, { sub: (r) => r.detail }))),
     card("Últimas impressões", null, table([
       { t: "Data/hora", v: (j) => fmtDateTime.format(new Date(j.printed_at)) },
@@ -2554,7 +2556,7 @@ async function itemDetail(id) {
     can("gerir_insumos") ? h("div", { class: "toolbar sheet-actions" },
       h("button", { class: "btn primary sm", onclick: () => stockMove(it, 1, printers, null, refresh) }, "Registrar entrada"),
       h("button", { class: "btn sm", onclick: () => stockMove(it, -1, printers, null, refresh) }, "Registrar saída")) : null,
-    section("Entradas e saídas por mês", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:#00995d" }), "Entradas"),
+    section("Entradas e saídas por mês", h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--verde)" }), "Entradas"),
       h("span", {}, h("i", { style: "background:#e8710a" }), "Saídas")), months),
     d.printers.length ? section("Impressoras que mais consumiram", rankList(d.printers.map((x) => ({ name: x.printer, pages: x.quantity })),
       { fmt: (r) => `${int(r.pages)} ${it.unit}` })) : null,
@@ -2612,6 +2614,27 @@ function setPinned(on) {
   if (pin) { pin.setAttribute("aria-pressed", String(on)); pin.title = pin.ariaLabel = on ? "Recolher o menu" : "Manter o menu aberto"; }
   try { localStorage.setItem("bilhetador.menu", on ? "aberto" : "recolhido"); } catch { /* armazenamento indisponível */ }
 }
+/* aparência: modo claro/escuro/sistema e cor de destaque, guardados no navegador (theme.js aplica antes da pintura) */
+function rerender() { if (!state.me) return; clearInterval(state.timer); render(); }
+function setupTheme() {
+  const box = $("#theme"); if (!box) return;
+  const sync = () => {
+    const pref = window.bilhetadorTema.get();
+    box.querySelectorAll("[data-modo]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.modo === pref.modo)));
+    box.querySelectorAll("[data-cor]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cor === pref.cor)));
+  };
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-modo],[data-cor]"); if (!b) return;
+    window.bilhetadorTema.set(b.dataset.modo ? { modo: b.dataset.modo } : { cor: b.dataset.cor });
+    sync();
+    rerender(); // redesenha os gráficos com as cores novas
+  });
+  document.addEventListener("click", (e) => { if (box.open && !box.contains(e.target)) box.open = false; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && box.open) { box.open = false; box.querySelector("summary").focus(); } });
+  window.addEventListener("bilhetador:tema", rerender);
+  sync();
+}
+setupTheme();
 $("#pin")?.addEventListener("click", () => setPinned(!$("#shell").classList.contains("nav-pinned")));
 try { setPinned(localStorage.getItem("bilhetador.menu") === "aberto"); } catch { setPinned(false); }
 $("#scrim")?.addEventListener("click", () => $("#shell").classList.remove("nav-open"));
