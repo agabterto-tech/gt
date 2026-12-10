@@ -356,8 +356,36 @@ function delta(cur, prev) {
   const cls = Math.abs(pct) < 1 ? "flat" : pct > 0 ? "up" : "down";
   return h("span", { class: `delta ${cls}` }, `${pct > 0 ? "▲" : pct < 0 ? "▼" : "•"} ${fmtPct.format(Math.abs(pct))}% vs. período anterior`);
 }
+/* ícone do indicador, escolhido pelo rótulo (só visual) */
+const KPI_ICONS = [
+  [/crític|sla/i, "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z", "rosa"],
+  [/atenção|urgente/i, "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z", "laranja"],
+  [/custo|saldo/i, "M11.8 10.9c-2.3-.6-3-1.2-3-2.1 0-1.1 1-1.9 2.7-1.9 1.8 0 2.4.8 2.5 2.1h2.2c-.1-1.7-1.1-3.3-3.2-3.8V3h-3v2.2c-1.9.4-3.5 1.7-3.5 3.6 0 2.3 1.9 3.5 4.7 4.1 2.5.6 3 1.5 3 2.4 0 .7-.5 1.8-2.7 1.8-2.1 0-2.9-.9-3-2.1H5.3c.1 2.2 1.8 3.5 3.7 3.9V21h3v-2.2c1.9-.4 3.5-1.5 3.5-3.6 0-2.9-2.5-3.9-4.7-4.3z", "verde"],
+  [/usuário|usuarios/i, "M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.7 0-7 1.3-7 4v2h14v-2c0-2.7-4.3-4-7-4zm8 0c-.3 0-.7 0-1.1.1 1.3.9 2.1 2.2 2.1 3.9v2h6v-2c0-2.7-4.3-4-7-4z", "verde"],
+  [/cota/i, "M12 2a10 10 0 1 0 10 10h-10V2zm2 0v8h8a10 10 0 0 0-8-8z", "amarelo"],
+  [/toner|estoque|insumo/i, "M12 2s-6 6.6-6 11a6 6 0 0 0 12 0c0-4.4-6-11-6-11z", "laranja"],
+  [/impressora/i, "M18 3H6v4h12V3zm1 5H5a3 3 0 0 0-3 3v6h4v4h12v-4h4v-6a3 3 0 0 0-3-3zm-3 11H8v-5h8v5z", "verde"],
+  [/trabalho|aberto/i, "M12 2 2 7l10 5 10-5-10-5zm-8.2 9L2 12l10 5 10-5-1.8-1L12 15l-8.2-4zm0 5L2 17l10 5 10-5-1.8-1L12 20l-8.2-4z", "verde"],
+  [/tempo/i, "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.5 5v5.3l4.5 2.7-.8 1.2-5.2-3.2V7h1.5z", "verde"],
+  [/reconhecid|resolvid/i, "M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z", "verde"],
+];
+const DEFAULT_KPI_ICON = ["", "M6 2h9l5 5v15H6V2zm8 1.5V8h4.5L14 3.5zM8 12h8v1.6H8V12zm0 4h8v1.6H8V16z", "verde"];
+function kpiIcon(label) {
+  const [, path, tone] = KPI_ICONS.find(([re]) => re.test(label)) || DEFAULT_KPI_ICON;
+  return h("span", { class: `kpi-ico t-${tone}`, "aria-hidden": "true" }, s("svg", { viewBox: "0 0 24 24" }, s("path", { d: path })));
+}
 const kpi = (label, value, d, hero = false) => h("div", { class: "card kpi" + (hero ? " hero" : "") },
-  h("div", { class: "label" }, label), h("div", { class: "value num" }, value), d);
+  h("div", { class: "kpi-top" }, h("div", { class: "label" }, label), kpiIcon(label)),
+  h("div", { class: "value num" }, value), d);
+
+/* degradês reutilizados pelos gráficos (ids únicos por gráfico) */
+let gradSeq = 0;
+function gradient(svg, stops, { x2 = 0, y2 = 1 } = {}) {
+  const id = `g${++gradSeq}`;
+  svg.append(s("defs", {}, s("linearGradient", { id, x1: 0, y1: 0, x2, y2 },
+    stops.map(([off, color, op = 1]) => s("stop", { offset: off, "stop-color": color, "stop-opacity": op })))));
+  return `url(#${id})`;
+}
 
 function stackedBars(days) {
   const W = 760, H = 260, P = { l: 44, r: 8, t: 12, b: 28 };
@@ -367,17 +395,19 @@ function stackedBars(days) {
   const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
   const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img",
     "aria-label": "Páginas por dia, PB e colorido" });
+  const gMono = gradient(svg, [[0, "#00b36d"], [1, "#0a5f55"]]);
+  const gColor = gradient(svg, [[0, "#c9e46a"], [1, "#94b83a"]]);
   for (let i = 0; i <= 4; i++) {
     const v = (max / 4) * i, yy = y(v);
-    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e3ebe8", "stroke-dasharray": i ? "3 4" : "" }),
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e6eeeb", "stroke-dasharray": i ? "2 6" : "" }),
       s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
   }
   const every = Math.ceil(days.length / 10);
   days.forEach((d, i) => {
     const x = P.l + i * step + (step - bw) / 2;
-    const g = s("g", {}, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.mono_pages)} PB, ${int(d.color_pages)} cor · ${money(d.cost)}`));
-    g.append(s("rect", { x, y: y(d.mono_pages), width: bw, height: Math.max(0, H - P.b - y(d.mono_pages)), rx: 3, fill: "#00995d" }));
-    if (d.color_pages) g.append(s("rect", { x, y: y(d.pages), width: bw, height: Math.max(0, y(d.mono_pages) - y(d.pages)), rx: 3, fill: "#b1d34b" }));
+    const g = s("g", { class: "bar-g" }, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.mono_pages)} PB, ${int(d.color_pages)} cor · ${money(d.cost)}`));
+    g.append(s("rect", { x, y: y(d.mono_pages), width: bw, height: Math.max(0, H - P.b - y(d.mono_pages)), rx: 4, fill: gMono }));
+    if (d.color_pages) g.append(s("rect", { x, y: y(d.pages), width: bw, height: Math.max(0, y(d.mono_pages) - y(d.pages)), rx: 4, fill: gColor }));
     svg.append(g);
     if (i % every === 0) svg.append(s("text", { x: x + bw / 2, y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
   });
@@ -386,12 +416,16 @@ function stackedBars(days) {
 
 function donut(mono, color) {
   const total = mono + color || 1, R = 70, C = 2 * Math.PI * R, frac = color / total;
-  return s("svg", { viewBox: "0 0 200 200", width: 200, height: 200, role: "img", "aria-label": "Proporção PB e cor" },
-    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#00995d", "stroke-width": 26 }),
-    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#b1d34b", "stroke-width": 26,
+  const svg = s("svg", { viewBox: "0 0 200 200", width: 200, height: 200, role: "img", "aria-label": "Proporção PB e cor", class: "donut" });
+  const gMono = gradient(svg, [[0, "#00b36d"], [1, "#0a5f55"]], { x2: 1 });
+  svg.append(
+    s("circle", { cx: 100, cy: 100, r: R + 20, fill: "none", stroke: "#e6f5ee", "stroke-width": 1, "stroke-dasharray": "2 5" }),
+    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: gMono, "stroke-width": 22 }),
+    s("circle", { cx: 100, cy: 100, r: R, fill: "none", stroke: "#b1d34b", "stroke-width": 22,
       "stroke-dasharray": `${frac * C} ${C}`, transform: "rotate(-90 100 100)", "stroke-linecap": frac ? "round" : "butt" }),
     s("text", { x: 100, y: 100, "text-anchor": "middle", class: "donut-center" }, `${fmtPct.format(frac * 100)}%`),
     s("text", { x: 100, y: 122, "text-anchor": "middle" }, "colorido"));
+  return svg;
 }
 
 function rankList(rows, { sub, value = (r) => r.pages, fmt = (r) => `${int(r.pages)} pág · ${money(r.cost)}` } = {}) {
@@ -498,17 +532,20 @@ function lineChart(days) {
   const x = (i) => P.l + (i * (W - P.l - P.r)) / Math.max(1, days.length - 1);
   const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
   const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Páginas por dia nos últimos 30 dias" });
+  const gArea = gradient(svg, [[0, "#00995d", 0.28], [1, "#00995d", 0]]);
+  const gLine = gradient(svg, [[0, "#0a5f55"], [0.6, "#00995d"], [1, "#b1d34b"]], { x2: 1, y2: 0 });
   for (let i = 0; i <= 4; i++) {
     const v = (max / 4) * i, yy = y(v);
-    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e3ebe8", "stroke-dasharray": i ? "3 4" : "" }),
+    svg.append(s("line", { x1: P.l, x2: W - P.r, y1: yy, y2: yy, stroke: "#e6eeeb", "stroke-dasharray": i ? "2 6" : "" }),
       s("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, int(Math.round(v))));
   }
   const pts = days.map((d, i) => `${x(i)},${y(d.pages)}`).join(" ");
-  svg.append(s("polygon", { points: `${x(0)},${H - P.b} ${pts} ${x(days.length - 1)},${H - P.b}`, fill: "rgba(0,153,93,.08)" }),
-    s("polyline", { points: pts, fill: "none", stroke: "#00995d", "stroke-width": 2.5, "stroke-linejoin": "round" }));
+  svg.append(s("polygon", { points: `${x(0)},${H - P.b} ${pts} ${x(days.length - 1)},${H - P.b}`, fill: gArea }),
+    s("polyline", { points: pts, fill: "none", stroke: gLine, "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }));
   days.forEach((d, i) => {
-    svg.append(s("g", {}, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.pages)} páginas · ${money(d.cost)}`),
-      s("circle", { cx: x(i), cy: y(d.pages), r: 4.5, fill: "#00995d", stroke: "#fff", "stroke-width": 1.5 })));
+    svg.append(s("g", { class: "pt" }, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.pages)} páginas · ${money(d.cost)}`),
+      s("circle", { cx: x(i), cy: y(d.pages), r: 10, fill: "transparent" }),
+      s("circle", { class: "pt-dot", cx: x(i), cy: y(d.pages), r: 3.5, fill: "#fff", stroke: "#00995d", "stroke-width": 2 })));
     if (i % 5 === 0 || i === days.length - 1) svg.append(s("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
   });
   return svg;
@@ -544,7 +581,7 @@ function liveBody(d) {
           h("a", { class: "pline", href: "#extrato", onclick: () => Object.assign(fs("jobs"), { printer_id: String(p.id), page: 1 }) },
             h("span", { class: "pname" }, h("strong", {}, p.name), h("small", { class: "muted" }, [p.server, p.location].filter(Boolean).join(" · "))),
             h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas hoje`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")),
-        card("Atividade em tempo real", h("span", { class: "muted small" }, "atualiza a cada 30 s"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
+        card("Atividade em tempo real", h("span", { class: "live-tag", title: "Atualiza a cada 30 segundos" }, h("i", { "aria-hidden": "true" }), "Ao vivo"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
           h("button", { type: "button", class: "fitem", onclick: () => openJob(j) },
             h("span", { class: "ftime" }, new Date(j.printed_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })),
             h("span", { class: "fbody" }, h("strong", {}, j.display_name || j.username), ` imprimiu ${int(j.total_pages)} pág. em `, h("strong", {}, j.printer),
