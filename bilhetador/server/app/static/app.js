@@ -550,43 +550,60 @@ function lineChart(days) {
   });
   return svg;
 }
+/* comparação de hoje com a média dos dias com movimento nos últimos 30 dias (sem contar hoje) */
+function todayVsAverage(last30, today) {
+  const past = last30.slice(0, -1).map((d) => d.pages).filter((v) => v > 0);
+  if (!past.length) return null;
+  const avg = past.reduce((a, b) => a + b, 0) / past.length;
+  const pct = ((today - avg) / avg) * 100;
+  if (Math.abs(pct) < 3) return `No ritmo da média diária de ${int(Math.round(avg))} páginas.`;
+  return `${fmtPct.format(Math.abs(pct))}% ${pct > 0 ? "acima" : "abaixo"} da média diária de ${int(Math.round(avg))} páginas.`;
+}
+function todayBand(d) {
+  const st = d.status;
+  const cell = (label, value, href, tone = "") => h("a", { class: `today-cell ${tone}`, href }, h("span", {}, label), h("strong", { class: "num" }, value));
+  const alerts = st.errors + st.warnings;
+  const now = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  return h("section", { class: "today", "aria-label": "Impressão hoje" },
+    h("div", { class: "today-main" },
+      h("p", { class: "today-when" }, `Hoje, até ${now}`),
+      h("p", { class: "today-num" }, h("strong", { class: "num" }, int(st.pages_today)), h("span", {}, st.pages_today === 1 ? "página" : "páginas")),
+      h("p", { class: "today-sub" }, `${int(st.jobs_today)} trabalhos de ${int(st.active_clients_today)} estações. `,
+        todayVsAverage(d.last30, st.pages_today) || "")),
+    h("div", { class: "today-cells" },
+      cell("Servidores online", `${int(st.servers_online)} de ${int(st.servers)}`, "#servidores", st.servers_online < st.servers ? "bad" : ""),
+      cell("Alertas abertos", alerts ? `${int(st.errors)} críticos, ${int(st.warnings)} de atenção` : "Nenhum", "#alertas",
+        st.errors ? "bad" : st.warnings ? "warn" : ""),
+      cell("Impressoras", int(st.printers), "#impressoras"),
+      cell("Usuários ativos", int(st.users), "#usuarios")),
+    h("p", { class: "today-foot" }, `Painel no ar há ${uptime(st.uptime_seconds)}. ${int(st.total_pages)} páginas registradas desde o início da coleta.`));
+}
 function liveBody(d) {
-  const st = d.status, env = d.environment;
+  const env = d.environment;
   const line = (icon, label, value, href) => h(href ? "a" : "div", { class: "sline", href }, h("i", { class: `ico i-${icon}` }), h("span", {}, label), h("strong", {}, value));
   const printers = [...d.printers].sort((a, b) => b.pages_today - a.pages_today);
   const pShown = printers.slice(0, 8);
   return [
-    h("div", { class: "live-grid" },
-      h("div", { class: "live-side" },
-        card("Estado do sistema", null, h("div", { class: "slist" },
-          line("time", "Painel no ar há", uptime(st.uptime_seconds)),
-          line("users", "Usuários ativos", int(st.users), "#usuarios"),
-          line("printer", "Impressoras", int(st.printers), "#impressoras"),
-          line("server", "Servidores online", `${int(st.servers_online)} de ${int(st.servers)}`, "#servidores"),
-          line(st.errors ? "err" : "ok", "Alertas críticos", int(st.errors), "#alertas"),
-          line(st.warnings ? "warn" : "ok", "Alertas de atenção", int(st.warnings), "#alertas"),
-          line("pages", "Total de páginas", int(st.total_pages)),
-          line("pages", "Páginas hoje", int(st.pages_today), "#extrato"),
-          line("jobs", "Trabalhos hoje", int(st.jobs_today)),
-          line("client", "Estações ativas hoje", int(st.active_clients_today)))),
-        card("Impacto ambiental", null, h("div", { class: "slist" },
-          line("leaf", "Árvores", fmtNum1.format(env.trees)),
-          line("co2", "CO₂ emitido", `${fmtNum1.format(env.co2_kg)} kg`),
-          line("bulb", "Horas de lâmpada de 60 W", int(env.bulb_hours))),
-          h("p", { class: "muted small", title: `${int(env.factors.sheets_per_tree)} folhas por árvore · ${env.factors.co2_g_per_sheet} g CO₂ e ${env.factors.wh_per_sheet} Wh por folha` },
-            `Estimativa sobre ${int(env.sheets)} folhas${env.since ? ` desde ${new Date(env.since).toLocaleDateString("pt-BR")}` : ""}.`))),
-      h("div", { class: "live-main" },
-        card("Páginas por dia · últimos 30 dias", null, lineChart(d.last30)),
-        card("Impressoras hoje", h("a", { class: "btn sm", href: "#impressoras" }, "Ver todas"), pShown.length ? h("div", { class: "plist" }, pShown.map((p) =>
-          h("a", { class: "pline", href: "#extrato", onclick: () => Object.assign(fs("jobs"), { printer_id: String(p.id), page: 1 }) },
-            h("span", { class: "pname" }, h("strong", {}, p.name), h("small", { class: "muted" }, [p.server, p.location].filter(Boolean).join(" · "))),
-            h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas hoje`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")),
-        card("Atividade em tempo real", h("span", { class: "live-tag", title: "Atualiza a cada 30 segundos" }, h("i", { "aria-hidden": "true" }), "Ao vivo"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
-          h("button", { type: "button", class: "fitem", onclick: () => openJob(j) },
-            h("span", { class: "ftime" }, new Date(j.printed_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })),
-            h("span", { class: "fbody" }, h("strong", {}, j.display_name || j.username), ` imprimiu ${int(j.total_pages)} pág. em `, h("strong", {}, j.printer),
-              j.document ? h("small", { class: "muted" }, j.document) : null),
-            j.color ? pill("cor", "Cor") : pill("neutral", "PB")))) : h("p", { class: "empty" }, "Nenhuma impressão desde ontem.")))),
+    todayBand(d),
+    h("div", { class: "grid two" },
+      card("Páginas por dia nos últimos 30 dias", null, lineChart(d.last30)),
+      Object.assign(card("Impacto ambiental", null, h("div", { class: "slist" },
+        line("leaf", "Árvores", fmtNum1.format(env.trees)),
+        line("co2", "CO₂ emitido", `${fmtNum1.format(env.co2_kg)} kg`),
+        line("bulb", "Horas de lâmpada de 60 W", int(env.bulb_hours))),
+        h("p", { class: "muted small", title: `${int(env.factors.sheets_per_tree)} folhas por árvore · ${env.factors.co2_g_per_sheet} g CO₂ e ${env.factors.wh_per_sheet} Wh por folha` },
+          `Estimativa sobre ${int(env.sheets)} folhas${env.since ? ` desde ${new Date(env.since).toLocaleDateString("pt-BR")}` : ""}.`)), { className: "card env" })),
+    h("div", { class: "grid halves" },
+      card("Impressoras mais usadas hoje", h("a", { class: "btn sm", href: "#impressoras" }, "Ver todas"), pShown.length ? h("div", { class: "plist" }, pShown.map((p) =>
+        h("a", { class: "pline", href: "#extrato", onclick: () => Object.assign(fs("jobs"), { printer_id: String(p.id), page: 1 }) },
+          h("span", { class: "pname" }, h("strong", {}, p.name), h("small", { class: "muted" }, [p.server, p.location].filter(Boolean).join(" · "))),
+          h("span", { class: "pstat" }, h("i", { class: "dot" + (!p.status || p.status === "Normal" ? " on" : " bad") }), `${int(p.pages_today)} páginas`)))) : h("p", { class: "empty" }, "Nenhuma impressora.")),
+      card("Atividade em tempo real", h("span", { class: "live-tag", title: "Atualiza a cada 30 segundos" }, h("i", { "aria-hidden": "true" }), "Ao vivo"), d.activity.length ? h("div", { class: "feed" }, d.activity.map((j) =>
+        h("button", { type: "button", class: "fitem", onclick: () => openJob(j) },
+          h("span", { class: "ftime" }, new Date(j.printed_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })),
+          h("span", { class: "fbody" }, h("strong", {}, j.display_name || j.username), ` imprimiu ${int(j.total_pages)} pág. em `, h("strong", {}, j.printer),
+            j.document ? h("small", { class: "muted" }, j.document) : null),
+          j.color ? pill("cor", "Cor") : pill("neutral", "PB")))) : h("p", { class: "empty" }, "Nenhuma impressão desde ontem."))),
   ];
 }
 async function dashboardBody(st) {

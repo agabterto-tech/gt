@@ -748,3 +748,81 @@ dialog.modal::backdrop { background: rgba(4, 48, 43, .5); backdrop-filter: blur(
 /* cartões lado a lado numa grade não recebem o espaçamento vertical de pilha */
 .grid > .card + .card { margin-top: 0; }
 .card .fbar { border: 0; background: transparent; }
+
+/* =====================================================================
+   Refinamento · faixa "Hoje" como destaque do painel, menos ornamento
+   Um único elemento forte (a faixa com borda picotada, como o papel que
+   sai da impressora); o resto fica calmo, em caixa normal e sem enfeites.
+   ===================================================================== */
+
+/* texto em caixa normal: rótulos em maiúsculas espaçadas saem de cena */
+.nav-label, .eyebrow, .kpi .label, th, .section-title, .live-tag, .kv span,
+table.stack td::before, .alert-meta, .group-title, .alert-tag {
+  text-transform: none; letter-spacing: 0; }
+.nav-label { font-size: 12px; font-weight: 600; color: #8fbfb0; padding: 18px 10px 6px; }
+.nav-label::after { display: none; }
+.eyebrow { font-size: 13px; font-weight: 600; color: var(--verde); }
+.eyebrow::before { display: none; }
+.kpi .label { font-size: 13.5px; font-weight: 600; color: var(--muted); }
+th { font-size: 12.5px; font-weight: 600; color: #5f746e; }
+.kv span, table.stack td::before { font-size: 12.5px; font-weight: 600; }
+.group-title { font-size: 14px; }
+.alert-meta { font-size: 12.5px; }
+.live-tag { font-size: 12px; font-weight: 600; }
+
+/* títulos de cartão sem a barrinha decorativa; hierarquia pelo peso e tamanho */
+.card-head h2 { font-size: 16px; font-weight: 650; }
+.card-head h2::before { display: none; }
+.kpi::before { display: none; }
+.section-title { font-size: 20px; font-weight: 650; color: var(--tinta); letter-spacing: -.015em; margin: 36px 0 14px; }
+.section-title::after { display: none; }
+
+/* espaçamento: cartões dentro de grades não somam margem ao gap */
+.live { display: grid; gap: 20px; }
+.grid > .card + .card, .live > * + *, .fresult > * + * { margin-top: 0; }
+.halves { grid-template-columns: 1fr 1fr; }
+.two { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+
+/* ---------- faixa "Hoje" ---------- */
+.today { --picote: 9px; position: relative; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 20px 48px; padding: 30px 34px calc(26px + var(--picote)); color: #fff; border-radius: 20px 20px 0 0;
+  background:
+    radial-gradient(90% 140% at 100% 0%, rgba(177, 211, 75, .22), transparent 55%),
+    linear-gradient(160deg, var(--verde-escuro) 0%, var(--verde-profundo) 70%);
+  -webkit-mask: radial-gradient(circle var(--picote) at 50% 100%, transparent 96%, #000) 0 0 / 22px 100% repeat-x;
+          mask: radial-gradient(circle var(--picote) at 50% 100%, transparent 96%, #000) 0 0 / 22px 100% repeat-x;
+  filter: drop-shadow(0 18px 26px rgba(6, 63, 57, .22)); }
+.today::after { content: ""; position: absolute; left: 0; right: 0; bottom: calc(var(--picote) + 10px);
+  border-top: 2px dashed rgba(255, 255, 255, .14); }
+.today p { margin: 0; }
+.today-main { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.today-when { font-size: 14px; font-weight: 500; color: #a9d6c6; }
+.today-num { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; line-height: 1; margin-top: 4px !important; }
+.today-num strong { font-size: clamp(52px, 6.4vw, 84px); font-weight: 600; letter-spacing: -.045em; }
+.today-num span { font-size: 22px; font-weight: 500; color: #d3ece2; }
+.today-sub { font-size: 15.5px; line-height: 1.5; color: #d3ece2; max-width: 46ch; margin-top: 6px !important; }
+.today-cells { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; align-content: center; }
+.today-cell { display: grid; gap: 4px; padding: 14px 0; border-top: 1px solid rgba(255, 255, 255, .14);
+  color: #fff; text-decoration: none; min-width: 0; }
+.today-cell:nth-child(-n+2) { border-top: 0; }
+.today-cell span { font-size: 13px; color: #a9d6c6; }
+.today-cell strong { font-size: 19px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.today-cell:hover strong { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.today-cell:focus-visible { outline: 2px solid var(--verde-claro); outline-offset: 4px; border-radius: 4px; }
+.today-cell.warn strong { color: var(--amarelo); }
+.today-cell.bad strong { color: #ff9ab3; }
+.today-foot { grid-column: 1 / -1; font-size: 12.5px; color: #8fbfb0; padding-bottom: 4px; }
+
+/* indicador principal do período: verde sólido, sem grade de fundo */
+.kpi.hero { background: linear-gradient(150deg, var(--verde) 0%, var(--verde-escuro) 100%); }
+
+@media (max-width: 1100px) { .halves { grid-template-columns: 1fr; } }
+@media (max-width: 900px) {
+  .today { grid-template-columns: 1fr; padding: 24px 20px calc(22px + var(--picote)); gap: 14px; }
+  .today-cells { gap: 0 18px; }
+}
+@media (max-width: 380px) { .today-cells { grid-template-columns: 1fr; } .today-cell:nth-child(2) { border-top: 1px solid rgba(255, 255, 255, .14); } }
+.card.env { display: flex; flex-direction: column; }
+.card.env > p { margin: auto 0 0; padding-top: 16px; border-top: 1px solid var(--linha); }
+@media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .live .chart { height: auto; } }
