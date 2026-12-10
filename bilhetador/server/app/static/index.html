@@ -7,6 +7,7 @@
   <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap">
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
 </head>
@@ -99,6 +100,27 @@
           <span class="muted">até</span>
           <input type="date" id="end" aria-label="Data final">
         </div>
+        <details class="theme" id="theme">
+          <summary class="theme-btn" title="Aparência" aria-label="Aparência: modo e cor da tela">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.1-.7-.4-1-.2-.3-.4-.6-.4-1 0-.8.7-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
+          </summary>
+          <div class="theme-panel" role="group" aria-label="Aparência">
+            <p class="theme-title">Modo da tela</p>
+            <div class="theme-modes">
+              <button type="button" data-modo="claro" aria-pressed="true"><i class="tm tm-claro" aria-hidden="true"></i>Claro</button>
+              <button type="button" data-modo="escuro" aria-pressed="false"><i class="tm tm-escuro" aria-hidden="true"></i>Escuro</button>
+              <button type="button" data-modo="sistema" aria-pressed="false"><i class="tm tm-sistema" aria-hidden="true"></i>Sistema</button>
+            </div>
+            <p class="theme-title">Cor de destaque</p>
+            <div class="theme-colors">
+              <button type="button" data-cor="verde" aria-pressed="true"><i class="sw sw-verde" aria-hidden="true"></i>Verde Unimed</button>
+              <button type="button" data-cor="azul" aria-pressed="false"><i class="sw sw-azul" aria-hidden="true"></i>Azul</button>
+              <button type="button" data-cor="roxo" aria-pressed="false"><i class="sw sw-roxo" aria-hidden="true"></i>Roxo</button>
+              <button type="button" data-cor="grafite" aria-pressed="false"><i class="sw sw-grafite" aria-hidden="true"></i>Grafite</button>
+            </div>
+            <p class="theme-note">Fica salvo neste navegador. Relatórios e e-mails mantêm a identidade Unimed.</p>
+          </div>
+        </details>
       </header>
       <section id="view" class="view" aria-live="polite"></section>
     </div>
