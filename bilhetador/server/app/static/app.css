@@ -826,3 +826,43 @@ th { font-size: 12.5px; font-weight: 600; color: #5f746e; }
 .card.env > p { margin: auto 0 0; padding-top: 16px; border-top: 1px solid var(--linha); }
 @media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
 @media (max-width: 720px) { .live .chart { height: auto; } }
+
+/* =====================================================================
+   Centro de comando · a faixa "Hoje" ganha malha luminosa e brilho,
+   e os gráficos se desenham ao abrir. Vem do PR 17, adaptado ao refino.
+   ===================================================================== */
+:root { --neon: #18e08f; }   /* brilho derivado do Verde Unimed, só sobre fundo escuro */
+
+/* faixa "Hoje" como painel de comando */
+.today { background:
+    linear-gradient(rgba(255, 255, 255, .035) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(90deg, rgba(255, 255, 255, .035) 1px, transparent 1px) 0 0 / 22px 22px,
+    radial-gradient(70% 120% at 100% 0%, rgba(0, 179, 109, .38), transparent 60%),
+    radial-gradient(50% 90% at 0% 100%, rgba(177, 211, 75, .12), transparent 60%),
+    linear-gradient(160deg, #0a5a51 0%, #063f39 55%, #04302b 100%);
+  filter: drop-shadow(0 20px 28px rgba(4, 48, 43, .35)) drop-shadow(0 0 22px rgba(0, 153, 93, .18)); }
+.today::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(24, 224, 143, .7), rgba(177, 211, 75, .4), transparent); }
+.today-num strong { text-shadow: 0 0 28px rgba(24, 224, 143, .35); }
+.today-cell span { display: flex; align-items: center; gap: 8px; }
+.today-cell span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--neon); box-shadow: 0 0 8px var(--neon); }
+.today-cell.warn span::before { background: var(--amarelo); box-shadow: 0 0 8px var(--amarelo); }
+.today-cell.bad span::before { background: #ff5c85; box-shadow: 0 0 8px #ff5c85; }
+.today-cell:hover strong { color: var(--neon); }
+.today-cell.warn:hover strong, .today-cell.bad:hover strong { color: inherit; }
+
+/* gráficos que se desenham ao abrir (uma vez; a atualização de 30 s não repete) */
+.chart .trace { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.4s var(--ease) .15s forwards;
+  filter: drop-shadow(0 4px 8px rgba(0, 153, 93, .3)); }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.live.settled .chart .trace { animation: none; stroke-dashoffset: 0; }
+.chart .bar-g rect { transform-box: fill-box; transform-origin: 50% 100%; animation: grow .7s var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 28ms); }
+@keyframes grow { from { transform: scaleY(0); } }
+.donut circle:nth-of-type(3) { animation: fadein .9s var(--ease) both .2s; }
+@keyframes fadein { from { opacity: 0; } }
+.bar span { animation: fill 1s var(--ease) both; transform-origin: left; }
+@keyframes fill { from { transform: scaleX(0); } }
+
+@media (prefers-reduced-motion: reduce) { .chart .trace { stroke-dashoffset: 0; } }
