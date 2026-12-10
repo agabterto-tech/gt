@@ -49,6 +49,28 @@ function toast(msg, err = false) {
 }
 
 /* ---------- API ---------- */
+// Erros de validação (422) do FastAPI viram frases em português, com o nome do campo
+const FIELD_LABEL = { username: "Login", password: "Senha", display_name: "Nome", email: "E-mail", name: "Nome", title: "Assunto",
+  support_email: "E-mail", requester_email: "E-mail do solicitante", base_url: "Endereço", label: "Sede", portal_url: "Portal",
+  quantity: "Quantidade", meter: "Contador", cc: "Cópia", cc_emails: "Cópia", host: "Servidor", port: "Porta", from_addr: "Remetente" };
+function validationText(detail) {
+  return detail.map((e) => {
+    const field = [...(e.loc || [])].reverse().find((x) => typeof x === "string" && x !== "body");
+    const label = FIELD_LABEL[field] || field || "Campo";
+    const c = e.ctx || {};
+    const why = {
+      string_too_short: `precisa ter pelo menos ${c.min_length} caracteres`,
+      string_too_long: `pode ter no máximo ${c.max_length} caracteres`,
+      string_pattern_mismatch: field === "username" ? "só aceita letras sem acento, números, ponto, hífen, _ e @ (sem espaços)" : "está em formato inválido",
+      missing: "é obrigatório",
+      greater_than_equal: `deve ser no mínimo ${c.ge}`,
+      less_than_equal: `deve ser no máximo ${c.le}`,
+      int_parsing: "deve ser um número inteiro",
+      literal_error: "tem um valor não aceito",
+    }[e.type] || String(e.msg || "inválido").replace(/^Value error, /, "");
+    return `${label}: ${why}.`;
+  }).join(" ");
+}
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     credentials: "same-origin",
@@ -59,7 +81,11 @@ async function api(path, opts = {}) {
   if (res.status === 401 && !path.includes("/auth/")) { showLogin(); throw new Error("Sessão expirada"); }
   if (!res.ok) {
     let msg = `Erro ${res.status}`;
-    try { const j = await res.json(); msg = typeof j.detail === "string" ? j.detail : msg; } catch { /* sem corpo */ }
+    try {
+      const j = await res.json();
+      if (typeof j.detail === "string") msg = j.detail;
+      else if (Array.isArray(j.detail) && j.detail.length) msg = validationText(j.detail);
+    } catch { /* sem corpo */ }
     throw new Error(msg);
   }
   return res.status === 204 ? null : res.json();
@@ -1737,7 +1763,11 @@ async function viewAccess() {
         const body = { display_name: v.display_name, email: v.email, auth: v.auth, role: v.role, active: v.active,
           permissions: meta.permissions.map((p) => p.key).filter((k) => v[`p_${k}`]),
           department_ids: depts.map((d) => d.id).filter((id) => v[`d_${id}`]) };
-        if (!a) Object.assign(body, { username: v.username, password: v.password });
+        if (!a) {
+          if (!/^[A-Za-z0-9._@-]{2,128}$/.test(v.username || "")) throw new Error("Login: use só letras sem acento, números, ponto, hífen, _ e @, sem espaços (ex.: nome.sobrenome).");
+          if (v.auth === "local" && (v.password || "").length < 10) throw new Error("Senha: para login local, informe uma senha com pelo menos 10 caracteres.");
+          Object.assign(body, { username: v.username, password: v.auth === "local" ? v.password : null });
+        }
         await api(a ? `/api/v1/access/accounts/${a.id}` : "/api/v1/access/accounts", { method: a ? "PATCH" : "POST", body });
         toast("Acesso salvo."); reload();
       } });
