@@ -748,3 +748,112 @@ dialog.modal::backdrop { background: rgba(4, 48, 43, .5); backdrop-filter: blur(
 /* cartões lado a lado numa grade não recebem o espaçamento vertical de pilha */
 .grid > .card + .card { margin-top: 0; }
 .card .fbar { border: 0; background: transparent; }
+
+/* =====================================================================
+   Camada "futuro" · centro de comando com vidro, brilho e movimento
+   Mantém a paleta Unimed; só aparência.
+   ===================================================================== */
+:root {
+  --display: "Space Grotesk", "Unimed Sans", "Work Sans", system-ui, sans-serif;
+  --neon: #18e08f;                 /* brilho derivado do Verde Unimed, só em realces sobre fundo escuro */
+  --borda-viva: linear-gradient(135deg, rgba(0, 153, 93, .45), rgba(177, 211, 75, .25) 35%, rgba(211, 224, 219, .55) 65%, rgba(0, 153, 93, .25));
+}
+
+/* tipografia de exibição */
+.topbar h1, .card-head h2, .kpi .value, .donut-center, .user-head h2, .modal-body h2, .login-card h1, .login-art p, .job-total strong, .stat strong {
+  font-family: var(--display); }
+.topbar h1 { font-size: 30px; background: linear-gradient(100deg, var(--verde-profundo) 0%, var(--verde-escuro) 40%, var(--verde) 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.kpi .value { font-weight: 700; letter-spacing: -.035em; }
+
+/* aurora: luzes suaves em movimento lento atrás do conteúdo */
+.content { position: relative; isolation: isolate; }
+.content::before, .content::after { content: ""; position: fixed; z-index: -1; width: 46vw; aspect-ratio: 1; border-radius: 50%;
+  filter: blur(80px); opacity: .5; pointer-events: none; }
+.content::before { top: -18vw; right: -10vw; background: radial-gradient(circle, rgba(0, 153, 93, .35), transparent 65%); animation: drift 26s ease-in-out infinite alternate; }
+.content::after { bottom: -22vw; left: 18vw; background: radial-gradient(circle, rgba(177, 211, 75, .28), transparent 65%); animation: drift 32s ease-in-out infinite alternate-reverse; }
+@keyframes drift { to { transform: translate(-6vw, 5vw) scale(1.12); } }
+
+/* cartões de vidro com borda em degradê */
+.card, .fbar { border: 1px solid transparent;
+  background: linear-gradient(rgba(255, 255, 255, .9), rgba(255, 255, 255, .82)) padding-box, var(--borda-viva) border-box;
+  backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); }
+.card:hover { box-shadow: var(--sombra-alta), 0 0 0 1px rgba(0, 153, 93, .08), 0 0 32px -6px rgba(0, 153, 93, .22); }
+.card .fbar { background: transparent; backdrop-filter: none; }
+.card.note { background: linear-gradient(var(--verde-suave), var(--verde-suave)) padding-box, var(--borda-viva) border-box; }
+
+/* indicadores: brilho que atravessa o cartão principal */
+.kpi.hero { overflow: hidden; }
+.kpi.hero > * { position: relative; z-index: 1; }
+.kpi.hero::after { display: block; content: ""; position: absolute; inset: -40% auto -40% -60%; width: 45%; border-radius: 0;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .22), transparent); transform: skewX(-18deg);
+  animation: sheen 6s ease-in-out infinite; }
+@keyframes sheen { 0%, 60% { left: -60%; } 100% { left: 130%; } }
+.kpi .kpi-ico { box-shadow: 0 0 0 1px rgba(0, 153, 93, .12), 0 6px 16px -8px rgba(0, 153, 93, .6); }
+.kpi:not(.hero)::before { height: 2px; background: linear-gradient(90deg, transparent, var(--verde) 30%, var(--verde-claro) 70%, transparent); }
+
+/* centro de comando: o estado do sistema vira um painel escuro com brilho */
+.live-side > .card:first-child { color: #d8ece5; border-color: transparent;
+  background:
+    linear-gradient(rgba(255, 255, 255, .035) 1px, transparent 1px) 0 0 / 22px 22px padding-box,
+    linear-gradient(90deg, rgba(255, 255, 255, .035) 1px, transparent 1px) 0 0 / 22px 22px padding-box,
+    radial-gradient(120% 60% at 100% 0%, rgba(0, 179, 109, .35), transparent 60%) padding-box,
+    linear-gradient(160deg, #0a5a51, #063f39 55%, #04302b) padding-box,
+    linear-gradient(135deg, rgba(24, 224, 143, .6), rgba(177, 211, 75, .2) 40%, rgba(255, 255, 255, .08) 70%, rgba(24, 224, 143, .35)) border-box;
+  box-shadow: 0 24px 50px -24px rgba(4, 48, 43, .8), 0 0 40px -12px rgba(0, 153, 93, .45); }
+.live-side > .card:first-child .card-head h2 { color: #fff; }
+.live-side > .card:first-child .card-head h2::before { background: var(--neon); box-shadow: 0 0 10px var(--neon); }
+.live-side > .card:first-child .sline { color: #b9d9cf; border-bottom-color: rgba(255, 255, 255, .08); }
+.live-side > .card:first-child .sline strong { color: #fff; font-family: var(--display); font-size: 15px; }
+.live-side > .card:first-child a.sline:hover { background: rgba(255, 255, 255, .06); }
+.live-side > .card:first-child a.sline:hover strong { color: var(--neon); }
+.live-side > .card:first-child .ico { background: rgba(24, 224, 143, .12); }
+.live-side > .card:first-child .ico::after { background: var(--neon); box-shadow: 0 0 8px var(--neon); }
+.live-side > .card:first-child .ico.i-err::after { background: #ff5c85; box-shadow: 0 0 8px #ff5c85; }
+.live-side > .card:first-child .ico.i-warn::after { background: var(--laranja); box-shadow: 0 0 8px var(--laranja); }
+
+/* gráficos que se desenham ao abrir */
+.chart .trace { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.4s var(--ease) .15s forwards; filter: drop-shadow(0 4px 8px rgba(0, 153, 93, .35)); }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.chart .bar-g rect { transform-box: fill-box; transform-origin: 50% 100%; animation: grow .7s var(--ease) both; animation-delay: calc(var(--i, 0) * 28ms); }
+@keyframes grow { from { transform: scaleY(0); } }
+.live.settled .chart .trace { animation: none; stroke-dashoffset: 0; }
+.donut circle:nth-of-type(3) { animation: fadein .9s var(--ease) both .2s; }
+@keyframes fadein { from { opacity: 0; } }
+.bar span { animation: fill 1s var(--ease) both; transform-origin: left; }
+@keyframes fill { from { transform: scaleX(0); } }
+
+/* menu lateral: malha luminosa e item ativo com contorno vivo */
+.sidebar { background:
+    linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, rgba(255, 255, 255, .025) 1px, transparent 1px) 0 0 / 24px 24px,
+    radial-gradient(120% 50% at 0% 0%, rgba(0, 179, 109, .3), transparent 60%),
+    radial-gradient(90% 40% at 100% 100%, rgba(177, 211, 75, .12), transparent 60%),
+    linear-gradient(180deg, #0a5a51 0%, #063f39 55%, #04302b 100%);
+  box-shadow: inset -1px 0 0 rgba(24, 224, 143, .15); }
+.sidebar .brand strong { font-family: var(--display); font-size: 19px; }
+.sidebar nav a.active { border: 1px solid transparent;
+  background: linear-gradient(90deg, rgba(0, 153, 93, .95), rgba(0, 153, 93, .35)) padding-box,
+    linear-gradient(90deg, rgba(24, 224, 143, .8), rgba(177, 211, 75, .2)) border-box;
+  box-shadow: 0 8px 24px -8px rgba(24, 224, 143, .6); }
+.sidebar nav a { border: 1px solid transparent; }
+.sidebar nav a:hover:not(.active) { border-color: rgba(255, 255, 255, .06); }
+
+/* barra superior e período */
+.topbar { border-bottom: 1px solid transparent;
+  border-image: linear-gradient(90deg, transparent, rgba(0, 153, 93, .35), rgba(177, 211, 75, .3), transparent) 1; }
+.chips button.active { box-shadow: 0 4px 14px -4px rgba(0, 153, 93, .7), 0 0 0 1px rgba(255, 255, 255, .25) inset; }
+.section-title { font-family: var(--display); }
+.live-tag { box-shadow: 0 0 16px -4px rgba(0, 153, 93, .6); }
+
+/* login */
+.login-art .art-ring.r1 { animation: spin 60s linear infinite; border-style: dashed; }
+.login-art .art-ring.r2 { animation: spin 40s linear infinite reverse; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.login-card .btn.primary { box-shadow: 0 10px 24px -10px rgba(0, 153, 93, .9), 0 0 0 1px rgba(255, 255, 255, .2) inset; }
+
+@media (prefers-reduced-motion: reduce) {
+  .content::before, .content::after, .kpi.hero::after, .login-art .art-ring { animation: none !important; }
+  .chart .trace { stroke-dashoffset: 0; }
+}
+@media (max-width: 900px) { .content::before, .content::after { display: none; } .topbar h1 { font-size: 22px; } }

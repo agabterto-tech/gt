@@ -408,6 +408,7 @@ function stackedBars(days) {
     const g = s("g", { class: "bar-g" }, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.mono_pages)} PB, ${int(d.color_pages)} cor · ${money(d.cost)}`));
     g.append(s("rect", { x, y: y(d.mono_pages), width: bw, height: Math.max(0, H - P.b - y(d.mono_pages)), rx: 4, fill: gMono }));
     if (d.color_pages) g.append(s("rect", { x, y: y(d.pages), width: bw, height: Math.max(0, y(d.mono_pages) - y(d.pages)), rx: 4, fill: gColor }));
+    g.style.setProperty("--i", i); // atraso escalonado da animação de entrada (CSSOM, compatível com a CSP)
     svg.append(g);
     if (i % every === 0) svg.append(s("text", { x: x + bw / 2, y: H - 8, "text-anchor": "middle" }, d.day.slice(8) + "/" + d.day.slice(5, 7)));
   });
@@ -516,6 +517,7 @@ async function viewDashboard() {
   const live = h("div", { class: "live" });
   const paint = async () => { try { live.replaceChildren(...liveBody(await api("/api/v1/status"))); } catch (err) { live.replaceChildren(h("div", { class: "card empty" }, err.message)); } };
   await paint();
+  setTimeout(() => live.classList.add("settled"), 2500); // anima só a primeira pintura, não a cada 30 s
   state.timer = setInterval(() => { if (state.view === "painel" && !document.hidden) paint(); }, 30000);
   const rest = await withFilters(jobDefs(lk), fs("jobs"), dashboardBody);
   return [live, h("h2", { class: "section-title" }, "Análise do período"), ...rest];
@@ -541,7 +543,7 @@ function lineChart(days) {
   }
   const pts = days.map((d, i) => `${x(i)},${y(d.pages)}`).join(" ");
   svg.append(s("polygon", { points: `${x(0)},${H - P.b} ${pts} ${x(days.length - 1)},${H - P.b}`, fill: gArea }),
-    s("polyline", { points: pts, fill: "none", stroke: gLine, "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    s("polyline", { class: "trace", pathLength: 1, points: pts, fill: "none", stroke: gLine, "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }));
   days.forEach((d, i) => {
     svg.append(s("g", { class: "pt" }, s("title", {}, `${d.day.split("-").reverse().join("/")}: ${int(d.pages)} páginas · ${money(d.cost)}`),
       s("circle", { cx: x(i), cy: y(d.pages), r: 10, fill: "transparent" }),
