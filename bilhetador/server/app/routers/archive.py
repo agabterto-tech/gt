@@ -115,30 +115,63 @@ def list_copies(
         "document": j.document if show_doc else None, "printer": printer, "pages": j.total_pages,
         "format": c.file_format, "format_label": svc.FORMAT_LABEL.get(c.file_format, c.file_format),
         "size_bytes": c.size_bytes, "stored_at": c.stored_at, "expires_at": svc.expires_at(c, cfg),
-        "downloads": c.download_count,
+        "downloads": c.download_count, "views": c.view_count,
+        "pdf": c.pdf_status == "ok", "pdf_status": c.pdf_status or "fila", "pdf_error": c.pdf_error,
     } for c, j, username, display, printer in rows]
     db.commit()
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
-@router.get("/{copy_id}/download")
-def download_copy(copy_id: int, db: Session = Depends(get_db), who: Principal = Depends(require("ver_copias"))):
+def _load(db: Session, copy_id: int, who: Principal):
     row = db.execute(select(ArchivedCopy, PrintJob, User.username)
                      .join(PrintJob, ArchivedCopy.job_id == PrintJob.id).join(User, PrintJob.user_id == User.id)
                      .where(ArchivedCopy.id == copy_id)).first()
     if row is None or (who.departments and row[1].department_id not in who.departments):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cópia não encontrada ou já apagada pelo rodízio")
-    copy, job, username = row
+    return row
+
+
+def _read(fn, copy: ArchivedCopy) -> bytes:
     try:
-        data = svc.read(get_settings(), copy)
+        return fn(get_settings(), copy)
     except FileNotFoundError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Arquivo da cópia não está mais no disco") from None
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Arquivo não está mais no disco ou ainda não foi convertido") from None
     except PermissionError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
-    copy.download_count += 1
-    audit(db, who, "copia_baixada", f"cópia {copy.id} do trabalho {job.id} de {username} ({job.printed_at:%d/%m/%Y %H:%M} UTC)")
+
+
+def _who_what(copy: ArchivedCopy, job: PrintJob, username: str) -> str:
+    return f"cópia {copy.id} do trabalho {job.id} de {username} ({job.printed_at:%d/%m/%Y %H:%M} UTC)"
+
+
+@router.get("/{copy_id}/view")
+def view_copy(copy_id: int, db: Session = Depends(get_db), who: Principal = Depends(require("ver_copias"))):
+    """PDF para ver no navegador, dentro do painel. Cada abertura vai para a auditoria."""
+    copy, job, username = _load(db, copy_id, who)
+    data = _read(svc.read_pdf, copy)
+    copy.view_count += 1
+    audit(db, who, "copia_visualizada", _who_what(copy, job, username))
     db.commit()
-    ext = svc.EXTENSIONS.get(copy.file_format, "prn")
+    return Response(data, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="impressao-{job.id}.pdf"',
+        "Cache-Control": "no-store",
+        # Pode abrir num quadro do próprio painel, nunca em outro site
+        "X-Frame-Options": "SAMEORIGIN",
+        "Content-Security-Policy": "frame-ancestors 'self'",
+    })
+
+
+@router.get("/{copy_id}/download")
+def download_copy(copy_id: int, formato: str = Query(default="original", pattern="^(original|pdf)$"),
+                  db: Session = Depends(get_db), who: Principal = Depends(require("ver_copias"))):
+    copy, job, username = _load(db, copy_id, who)
+    if formato == "pdf":
+        data, ext = _read(svc.read_pdf, copy), "pdf"
+    else:
+        data, ext = _read(svc.read, copy), svc.EXTENSIONS.get(copy.file_format, "prn")
+    copy.download_count += 1
+    audit(db, who, "copia_baixada", f"{_who_what(copy, job, username)} em {ext.upper()}")
+    db.commit()
     return Response(data, media_type="application/octet-stream", headers={
         "Content-Disposition": f'attachment; filename="impressao-{job.id}.{ext}"',
         "Cache-Control": "no-store",

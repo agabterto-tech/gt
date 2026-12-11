@@ -61,6 +61,10 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "critical_anytime": "BOOLEAN DEFAULT TRUE NOT NULL",
     },
     "service_tickets": {"meter": "INTEGER", "portal_status": "VARCHAR(255)", "error_code": "VARCHAR(40)"},
+    "archived_copies": {
+        "pdf_status": "VARCHAR(12)", "pdf_rel_path": "VARCHAR(128)", "pdf_bytes": "BIGINT", "pdf_error": "VARCHAR(255)",
+        "pdf_at": "TIMESTAMP WITH TIME ZONE", "view_count": "INTEGER DEFAULT 0 NOT NULL",
+    },
     "alert_state": {
         "notify_count": "INTEGER DEFAULT 0 NOT NULL", "acknowledged_by": "VARCHAR(128)",
         "acknowledged_at": "TIMESTAMP WITH TIME ZONE", "ack_comment": "VARCHAR(255)", "incident_id": "INTEGER",

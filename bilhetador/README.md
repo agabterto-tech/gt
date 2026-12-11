@@ -231,8 +231,15 @@ sincronização mostra "Falha" no painel e os pedidos voltam a sair por e-mail, 
 
 O agente liga "Manter documentos impressos" nas filas, envia cada cópia e remove o trabalho guardado da
 fila. Se o servidor central ficar fora, os trabalhos guardados há mais de 24 h são removidos para não encher
-o disco do servidor de impressão. O arquivo baixado sai no formato do driver (PCL, PostScript, XPS, PDF ou
-EMF do Windows). As cópias são criptografadas com chave derivada da `BILHETADOR_SECRET_KEY`: trocar a chave
+o disco do servidor de impressão.
+
+**Visualizar antes de baixar:** o servidor converte cada cópia em PCL, PostScript ou XPS para PDF em segundo
+plano (Ghostscript, GhostPCL e GhostXPS, compilados na imagem Docker a partir do código oficial da Artifex).
+O PDF também fica criptografado e entra no mesmo rodízio. Na tela, **Visualizar** abre o PDF dentro do painel,
+e cada abertura vai para a auditoria, assim como cada download (PDF ou original). Filas que enviam EMF
+("Habilitar recursos avançados de impressão" ligado na fila do Windows) não têm visualização, só o original.
+O primeiro `docker compose build` depois desta versão compila os conversores e demora mais (de 5 a 15 min);
+os seguintes usam o cache. Evite `--no-cache`, que recompila tudo. As cópias são criptografadas com chave derivada da `BILHETADOR_SECRET_KEY`: trocar a chave
 torna as cópias existentes ilegíveis.
 
 Estimativa de espaço: com 5 a 20 mil trabalhos por dia, conte de 5 a 50 GB por dia antes da compressão,

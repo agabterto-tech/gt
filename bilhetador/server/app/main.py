@@ -83,11 +83,35 @@ async def _maintenance_loop() -> None:
         await asyncio.sleep(15 * 60)
 
 
+def _pdf_job() -> dict:
+    from app.db import get_sessionmaker
+    from app.services import archive as archive_svc
+
+    with get_sessionmaker()() as db:
+        return archive_svc.convert_pending(db, get_settings())
+
+
+async def _pdf_loop() -> None:
+    """Converte para PDF as cópias recém-chegadas, para visualizar no navegador."""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            result = await asyncio.to_thread(_pdf_job)
+            if result:
+                log.info("Cópias convertidas para PDF: %s", result)
+                continue  # ainda pode haver fila: segue sem esperar
+        except Exception:  # noqa: BLE001 - o agendador nunca deve morrer
+            log.exception("Falha na conversão das cópias para PDF")
+        await asyncio.sleep(30)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     settings = get_settings()
     tasks = [asyncio.create_task(_maintenance_loop())]
+    if settings.pdf_convert_enabled:
+        tasks.append(asyncio.create_task(_pdf_loop()))
     if settings.alerts_enabled:
         tasks.append(asyncio.create_task(_alert_loop()))
     yield

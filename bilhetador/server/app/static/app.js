@@ -197,7 +197,9 @@ async function jobDetail(id) {
       h("button", { class: "btn sm", onclick: () => go({ printer_id: String(j.printer_id) }) }, "Desta impressora"),
       j.client_host ? h("button", { class: "btn sm", onclick: () => go({ client_host: j.client_host }) }, "Desta estação") : null,
       can("gerir_reembolsos") && Number(j.cost) > 0 ? h("button", { class: "btn sm", onclick: () => { dlg.close(); refundModal(j); } }, "Reembolsar") : null,
-      j.archive ? h("button", { class: "btn sm", title: `${j.archive.format_label} · guardada até ${fmtDate(j.archive.expires_at)}`, onclick: () => archiveDownload(j.archive.id) }, "Baixar cópia") : null),
+      j.archive ? h("button", { class: "btn sm", title: `${j.archive.format_label} · guardada até ${fmtDate(j.archive.expires_at)}`, onclick: () => { dlg.close();
+        archiveViewer({ ...j.archive, printed_at: j.printed_at, document: j.document, display_name: j.display_name, username: j.username,
+          printer: j.printer, pages: j.total_pages }); } }, "Ver cópia") : null),
     h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -2426,10 +2428,38 @@ const fmtBytes = (b) => {
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return `${fmtNum1.format(v)} ${u[i]}`;
 };
-function archiveDownload(id) {
-  confirmBox("Baixar cópia da impressão",
+const PDF_STATUS = { fila: "Convertendo para PDF…", convertendo: "Convertendo para PDF…", falhou: "Não foi possível gerar o PDF",
+  indisponivel: "Formato sem visualização" };
+function archiveDownload(id, formato = "original") {
+  confirmBox(formato === "pdf" ? "Baixar cópia em PDF" : "Baixar arquivo original",
     "O download fica registrado na auditoria com seu login, data e hora. Use só para a finalidade autorizada (auditoria, segurança ou pedido formal).",
-    "Baixar", async () => { download(`/api/v1/archive/${id}/download`); });
+    "Baixar", async () => { download(`/api/v1/archive/${id}/download?formato=${formato}`); });
+}
+/* Visualiza o PDF dentro do painel, antes de qualquer download. A abertura também vai para a auditoria. */
+function archiveViewer(c) {
+  const dlg = h("dialog", { class: "modal wide viewer" });
+  const close = () => dlg.close();
+  const body = c.pdf
+    ? h("iframe", { class: "pdf-frame", src: `/api/v1/archive/${c.id}/view#toolbar=1&navpanes=0`, title: `Cópia da impressão ${c.document || ""}` })
+    : h("div", { class: "card empty" }, h("strong", {}, PDF_STATUS[c.pdf_status] || "Sem visualização"),
+      h("p", { class: "muted small" }, c.pdf_status === "indisponivel"
+        ? "Este driver envia o trabalho em EMF, formato do Windows sem conversor para PDF. O arquivo original continua disponível para download."
+        : c.pdf_status === "falhou" ? (c.pdf_error || "O conversor recusou o arquivo.") : "A conversão roda em segundo plano. Tente de novo em instantes."));
+  dlg.append(h("div", { class: "modal-body" },
+    h("div", { class: "job-head" }, h("div", {}, h("p", { class: "eyebrow" }, `Cópia da impressão · ${fmtDateTime.format(new Date(c.printed_at))}`),
+      h("h2", {}, c.document || "Documento"), h("p", { class: "muted small" }, [c.display_name || c.username, c.printer, `${int(c.pages)} pág.`].filter(Boolean).join(" · "))),
+      h("div", { class: "job-total" }, h("strong", {}, c.format_label), h("span", {}, fmtBytes(c.size_bytes)))),
+    body,
+    h("p", { class: "muted small" }, c.pdf ? "Esta visualização foi registrada na Auditoria." : null),
+    h("div", { class: "modal-actions" },
+      c.pdf ? h("a", { class: "btn", href: `/api/v1/archive/${c.id}/view`, target: "_blank", rel: "noopener" }, "Abrir em nova aba") : null,
+      c.pdf ? h("button", { type: "button", class: "btn", onclick: () => { close(); archiveDownload(c.id, "pdf"); } }, "Baixar PDF") : null,
+      h("button", { type: "button", class: "btn", onclick: () => { close(); archiveDownload(c.id, "original"); } }, "Baixar original"),
+      h("button", { type: "button", class: "btn primary", onclick: close }, "Fechar"))));
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 function archiveSettingsForm(s, reload) {
   const u = s.usage;
@@ -2499,7 +2529,9 @@ async function viewArchive() {
         h("li", {}, "Aqui a cópia é comprimida e criptografada, sem o nome do usuário no arquivo. O trabalho guardado sai da fila do Windows logo depois do envio."),
         h("li", {}, `Todo dia, as cópias com mais de ${s.retention_days} dias são apagadas. O extrato, as cotas e os relatórios continuam com todo o histórico.`),
         h("li", {}, "Ver e baixar cópias exige a permissão própria, e cada download fica na Auditoria.")),
-      h("p", { class: "muted small" }, "Para permitir num servidor de impressão, reinstale o agente com -EnableArchive. O arquivo baixado sai no formato do driver (PCL, PostScript, XPS, PDF ou EMF do Windows)."),
+      h("p", { class: "muted small" }, "Para permitir num servidor de impressão, reinstale o agente com -EnableArchive. Cada cópia em PCL, PostScript ou XPS é convertida para PDF e pode ser vista aqui antes de baixar. O arquivo original continua disponível. Filas que enviam EMF (recursos avançados de impressão ligados no Windows) não têm visualização."),
+      s.usage.pdf ? h("p", { class: "muted small" }, `PDF: ${int(s.usage.pdf.ok)} prontos, ${int(s.usage.pdf.queued)} na fila, ${int(s.usage.pdf.failed)} com falha, ${int(s.usage.pdf.unavailable)} sem conversor.`
+        + (Object.values(s.usage.pdf.tools).every(Boolean) ? "" : " Conversores ausentes neste servidor: atualize pela imagem Docker.")) : null,
       s.usage.formats.length ? table([
         { t: "Formato", v: (f) => f.label }, { t: "Cópias", r: true, v: (f) => int(f.count) }, { t: "Espaço", r: true, v: (f) => fmtBytes(f.bytes) },
       ], s.usage.formats) : null))];
@@ -2521,8 +2553,10 @@ async function viewArchive() {
         { t: "Documento", cls: "doc", v: (c) => h("div", {}, c.document || "—", h("div", { class: "muted small" }, c.printer)) },
         { t: "Páginas", r: true, v: (c) => int(c.pages) },
         { t: "Arquivo", v: (c) => h("div", {}, c.format_label, h("div", { class: "muted small" }, fmtBytes(c.size_bytes))) },
-        { t: "Apagada em", v: (c) => h("div", {}, fmtDate(c.expires_at), c.downloads ? h("div", { class: "muted small" }, `${int(c.downloads)} download(s)`) : null) },
-        { t: "", v: (c) => h("button", { class: "btn sm", onclick: () => archiveDownload(c.id) }, "Baixar") },
+        { t: "Apagada em", v: (c) => h("div", {}, fmtDate(c.expires_at), c.downloads || c.views ? h("div", { class: "muted small" },
+          [c.views ? `${int(c.views)} visualização(ões)` : null, c.downloads ? `${int(c.downloads)} download(s)` : null].filter(Boolean).join(" · ")) : null) },
+        { t: "", v: (c) => h("button", { class: `btn sm${c.pdf ? " primary" : ""}`, onclick: () => archiveViewer(c),
+          title: c.pdf ? "Ver no navegador" : PDF_STATUS[c.pdf_status] }, c.pdf ? "Visualizar" : "Detalhes") },
       ], data.items, s.enabled ? "Nenhuma cópia com esses filtros." : "As cópias estão desligadas. Ligue acima para começar a guardar."),
       h("div", { class: "pager" }, h("span", {}, `${int(data.total)} cópias · página ${data.page} de ${pages}`),
         h("div", { class: "toolbar" },

@@ -259,7 +259,11 @@ def _purge(db: Session, settings: Settings, now: datetime) -> dict:
             path = _safe_path(base, copy.rel_path)
             if path is not None and not path.is_symlink():
                 path.unlink(missing_ok=True)
-            freed += copy.stored_bytes
+            if copy.pdf_rel_path:
+                pdf = _safe_path(base, copy.pdf_rel_path)
+                if pdf is not None and not pdf.is_symlink():
+                    pdf.unlink(missing_ok=True)
+            freed += copy.stored_bytes + (copy.pdf_bytes or 0)
             files += 1
             db.delete(copy)
         db.commit()
@@ -292,16 +296,20 @@ def usage(db: Session, settings: Settings, now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
     cfg = get_config(db)
     count, stored, original, oldest, newest = db.execute(
-        select(func.count(ArchivedCopy.id), func.coalesce(func.sum(ArchivedCopy.stored_bytes), 0),
+        select(func.count(ArchivedCopy.id),
+               func.coalesce(func.sum(ArchivedCopy.stored_bytes + func.coalesce(ArchivedCopy.pdf_bytes, 0)), 0),
                func.coalesce(func.sum(ArchivedCopy.size_bytes), 0), func.min(ArchivedCopy.stored_at),
                func.max(ArchivedCopy.stored_at))).one()
-    week = db.scalar(select(func.coalesce(func.sum(ArchivedCopy.stored_bytes), 0))
+    week = db.scalar(select(func.coalesce(func.sum(ArchivedCopy.stored_bytes + func.coalesce(ArchivedCopy.pdf_bytes, 0)), 0))
                      .where(ArchivedCopy.stored_at >= now - timedelta(days=7))) or 0
     formats = [{"format": f, "label": FORMAT_LABEL.get(f, f), "count": n, "bytes": int(b or 0)}
                for f, n, b in db.execute(select(ArchivedCopy.file_format, func.count(ArchivedCopy.id),
                                                 func.sum(ArchivedCopy.stored_bytes))
                                          .group_by(ArchivedCopy.file_format)
                                          .order_by(func.sum(ArchivedCopy.stored_bytes).desc()))]
+    pdf_counts = {k or "fila": n for k, n in db.execute(select(ArchivedCopy.pdf_status, func.count(ArchivedCopy.id))
+                                                         .group_by(ArchivedCopy.pdf_status))}
+    tools = {fmt: pdf_tool(settings, fmt) is not None for fmt in PDF_TOOL_SETTING}
     free, total = free_bytes(settings)
     per_day = int(week / 7)
     ok, reason = accepting(cfg, settings)
@@ -313,4 +321,132 @@ def usage(db: Session, settings: Settings, now: datetime | None = None) -> dict:
         "disk_free_bytes": free, "disk_total_bytes": total, "min_free_bytes": cfg.min_free_gb * GB,
         "formats": formats, "last_purge_at": cfg.last_purge_at, "last_purge_files": cfg.last_purge_files,
         "last_purge_bytes": cfg.last_purge_bytes,
+        "pdf": {"enabled": settings.pdf_convert_enabled, "tools": tools, "ok": pdf_counts.get("ok", 0),
+                "queued": pdf_counts.get("fila", 0) + pdf_counts.get("convertendo", 0),
+                "failed": pdf_counts.get("falhou", 0), "unavailable": pdf_counts.get("indisponivel", 0)},
     }
+
+
+# ---------- conversão para PDF (visualizar no navegador) ----------
+PDF_TOOL_SETTING = {"postscript": "pdf_gs_bin", "pcl": "pdf_gpcl6_bin", "xps": "pdf_gxps_bin"}
+PDF_BATCH = 20
+PDF_STALE = timedelta(minutes=15)
+
+
+def pdf_tool(settings: Settings, fmt: str) -> str | None:
+    """Executável que converte o formato para PDF, se estiver instalado."""
+    name = PDF_TOOL_SETTING.get(fmt)
+    return shutil.which(getattr(settings, name)) if name else None
+
+
+def _limits(settings: Settings):  # pragma: no cover - roda no processo filho
+    def apply() -> None:
+        import resource
+
+        cpu = max(settings.pdf_timeout_seconds, 10)
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        resource.setrlimit(resource.RLIMIT_AS, (2 * GB, 2 * GB))
+        out = settings.pdf_max_mb * MB
+        resource.setrlimit(resource.RLIMIT_FSIZE, (out, out))
+    return apply if os.name == "posix" else None
+
+
+def to_pdf(settings: Settings, fmt: str, data: bytes) -> bytes:
+    """Converte o spool para PDF. Levanta ValueError com o motivo quando não é possível."""
+    if fmt == "pdf":
+        if not data.startswith(b"%PDF"):
+            raise ValueError("PDF inválido")
+        return data
+    tool = pdf_tool(settings, fmt)
+    if tool is None:
+        raise LookupError(f"Sem conversor para {FORMAT_LABEL.get(fmt, fmt)}")
+    import subprocess
+    import tempfile
+
+    work = Path(tempfile.mkdtemp(prefix="blt-pdf-"))  # 0700: só o usuário do app lê o conteúdo aberto
+    try:
+        src, out = work / "entrada.prn", work / "saida.pdf"
+        src.write_bytes(data)
+        cmd = [tool, "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pdfwrite", f"-sOutputFile={out}", str(src)]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(work), "TMPDIR": str(work)}
+        proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, timeout=settings.pdf_timeout_seconds,
+                              preexec_fn=_limits(settings), check=False)
+        pdf = out.read_bytes() if out.is_file() else b""
+        if proc.returncode != 0 or not pdf.startswith(b"%PDF"):
+            detail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+            raise ValueError(f"Conversor terminou com código {proc.returncode}: {detail[-1] if detail else 'sem saída'}")
+        return pdf
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Conversão passou de {settings.pdf_timeout_seconds} s") from None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _claim(db: Session, copy_id: int, now: datetime) -> bool:
+    """Marca a cópia como 'convertendo' só se ninguém pegou antes (o app roda com 2 workers)."""
+    from sqlalchemy import update
+
+    res = db.execute(update(ArchivedCopy).where(ArchivedCopy.id == copy_id, ArchivedCopy.pdf_status.is_(None))
+                     .values(pdf_status="convertendo", pdf_at=now))
+    db.commit()
+    return res.rowcount == 1
+
+
+def convert_one(db: Session, settings: Settings, copy: ArchivedCopy) -> str:
+    now = datetime.now(UTC)
+    try:
+        data = read(settings, copy)
+        pdf = to_pdf(settings, copy.file_format, data)
+        if len(pdf) > settings.pdf_max_mb * MB:
+            raise ValueError(f"PDF acima de {settings.pdf_max_mb} MB")
+        rel = copy.rel_path[:-4] + ".pdf.bin" if copy.rel_path.endswith(".bin") else copy.rel_path + ".pdf"
+        target = _safe_path(base_dir(settings), rel)
+        if target is None:  # pragma: no cover
+            raise ValueError("Caminho inválido")
+        tmp = target.with_suffix(".tmp")
+        tmp.write_bytes(_fernet(settings).encrypt(pdf))
+        os.replace(tmp, target)
+        copy.pdf_rel_path, copy.pdf_bytes, copy.pdf_status, copy.pdf_error = rel, target.stat().st_size, "ok", None
+    except LookupError as exc:
+        copy.pdf_status, copy.pdf_error = "indisponivel", str(exc)[:255]
+    except (ValueError, OSError, PermissionError) as exc:
+        copy.pdf_status, copy.pdf_error = "falhou", str(exc)[:255]
+        log.warning("Cópia %s não convertida para PDF: %s", copy.id, exc)
+    copy.pdf_at = now
+    db.commit()
+    return copy.pdf_status
+
+
+def convert_pending(db: Session, settings: Settings, limit: int = PDF_BATCH) -> dict:
+    """Converte as cópias que ainda não têm PDF. Formatos sem conversor ficam como 'indisponível'."""
+    from sqlalchemy import update
+
+    now = datetime.now(UTC)
+    # conversão interrompida (queda do app no meio): volta para a fila
+    db.execute(update(ArchivedCopy).where(ArchivedCopy.pdf_status == "convertendo", ArchivedCopy.pdf_at < now - PDF_STALE)
+               .values(pdf_status=None))
+    db.commit()
+    ids = db.scalars(select(ArchivedCopy.id).where(ArchivedCopy.pdf_status.is_(None))
+                     .order_by(ArchivedCopy.id).limit(limit)).all()
+    result: dict[str, int] = {}
+    for cid in ids:
+        if not _claim(db, cid, now):
+            continue
+        copy = db.get(ArchivedCopy, cid)
+        if copy is None:
+            continue
+        status = convert_one(db, settings, copy)
+        result[status] = result.get(status, 0) + 1
+    return result
+
+
+def read_pdf(settings: Settings, copy: ArchivedCopy) -> bytes:
+    if copy.pdf_status != "ok" or not copy.pdf_rel_path:
+        raise FileNotFoundError("sem PDF")
+    path = _safe_path(base_dir(settings), copy.pdf_rel_path)
+    if path is None or not path.is_file():
+        raise FileNotFoundError(copy.pdf_rel_path)
+    try:
+        return _fernet(settings).decrypt(path.read_bytes())
+    except InvalidToken:
+        raise PermissionError("PDF ilegível: a BILHETADOR_SECRET_KEY mudou depois da gravação") from None
