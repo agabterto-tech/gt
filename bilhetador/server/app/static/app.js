@@ -695,7 +695,17 @@ function goJobs(patch) {
   location.hash = "#extrato";
 }
 const reportName = (k, r) => (k === "day" ? r.name.split("-").reverse().join("/") : k === "month" ? monthLabel(r.name) : r.name);
+/* Relatórios: gráficos comparativos (padrão) ou tabelas detalhadas com exportação */
+const REPORT_MODES = [["graficos", "Gráficos comparativos"], ["tabelas", "Tabelas detalhadas"]];
 async function reportsBody(st) {
+  const mode = st.rmode === "tabelas" ? "tabelas" : "graficos";
+  const bar = h("div", { class: "viz-modes" },
+    h("div", { class: "seg", role: "group", "aria-label": "Forma de ver os relatórios" }, REPORT_MODES.map(([k, l]) =>
+      h("button", { type: "button", "aria-pressed": String(k === mode), onclick: () => { if (st.rmode !== k) { st.rmode = k; render(); } } }, l))),
+    h("button", { type: "button", class: "btn sm", onclick: () => window.print(), title: "Imprimir ou salvar em PDF pelo navegador" }, "Imprimir"));
+  return [bar, ...[mode === "graficos" ? await analyticsBody(st) : await reportTables(st)].flat()];
+}
+async function reportTables(st) {
   const kinds = st.rtype ? REPORT_KINDS.filter(([k]) => k === st.rtype) : REPORT_KINDS;
   const results = await Promise.all(kinds.map(([k]) => api(`/api/v1/reports/${k}?${qs(jobParams(st))}`)));
   return kinds.map(([k, title], i) => {
@@ -2622,10 +2632,11 @@ function setupTheme() {
     const pref = window.bilhetadorTema.get();
     box.querySelectorAll("[data-modo]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.modo === pref.modo)));
     box.querySelectorAll("[data-cor]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cor === pref.cor)));
+    box.querySelectorAll("[data-menu]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.menu === pref.menu)));
   };
   box.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-modo],[data-cor]"); if (!b) return;
-    window.bilhetadorTema.set(b.dataset.modo ? { modo: b.dataset.modo } : { cor: b.dataset.cor });
+    const b = e.target.closest("button[data-modo],button[data-cor],button[data-menu]"); if (!b || !box.contains(b)) return;
+    window.bilhetadorTema.set(b.dataset.modo ? { modo: b.dataset.modo } : b.dataset.cor ? { cor: b.dataset.cor } : { menu: b.dataset.menu });
     sync();
     rerender(); // redesenha os gráficos com as cores novas
   });
@@ -2635,6 +2646,26 @@ function setupTheme() {
   sync();
 }
 setupTheme();
+/* grupos do menu recolhíveis (só visual; o item da tela aberta continua à vista) */
+function setupNavGroups() {
+  const nav = $("#nav"); if (!nav) return;
+  const KEY = "bilhetador.menu.grupos";
+  let closed = [];
+  try { closed = JSON.parse(localStorage.getItem(KEY) || "[]").filter((c) => typeof c === "string"); } catch { closed = []; }
+  const apply = () => {
+    nav.dataset.fechado = closed.join(" ");
+    nav.querySelectorAll(".nav-label").forEach((l) => l.setAttribute("aria-expanded", String(!closed.includes(l.dataset.cat))));
+  };
+  nav.addEventListener("click", (e) => {
+    const l = e.target.closest(".nav-label"); if (!l) return;
+    const cat = l.dataset.cat;
+    closed = closed.includes(cat) ? closed.filter((c) => c !== cat) : [...closed, cat];
+    try { localStorage.setItem(KEY, JSON.stringify(closed)); } catch { /* armazenamento indisponível */ }
+    apply();
+  });
+  apply();
+}
+setupNavGroups();
 $("#pin")?.addEventListener("click", () => setPinned(!$("#shell").classList.contains("nav-pinned")));
 try { setPinned(localStorage.getItem("bilhetador.menu") === "aberto"); } catch { setPinned(false); }
 $("#scrim")?.addEventListener("click", () => $("#shell").classList.remove("nav-open"));

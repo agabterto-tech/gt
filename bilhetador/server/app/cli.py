@@ -24,6 +24,7 @@ from app.schemas import AgentJob
 from app.security import audit, hash_api_key, hash_password, new_api_key
 from app.services import ad
 from app.services.ingest import ingest_jobs
+from app.services.periods import tz
 
 
 def cmd_hash_password(args: argparse.Namespace) -> None:
@@ -80,6 +81,9 @@ def cmd_ad_sync(_: argparse.Namespace) -> None:
     print(result)
 
 
+_HOUR_WEIGHTS = [0, 0, 0, 0, 0, 0, 1, 4, 10, 16, 14, 12, 7, 9, 15, 13, 11, 8, 4, 2, 1, 1, 0, 0]
+
+
 def cmd_seed_demo(args: argparse.Namespace) -> None:
     """Gera dados fictícios: 3 servidores, impressoras, setores, ~1100 usuários."""
     init_db()
@@ -124,7 +128,12 @@ def cmd_seed_demo(args: argparse.Namespace) -> None:
             for _ in range(args.jobs // 3):
                 p = rnd.choice(printers)
                 u = rnd.choice(users)
-                when = now - timedelta(days=rnd.random() * args.days)
+                # horário comercial com picos às 9h e às 14h, como num dia real de atendimento
+                day = now.astimezone(tz()) - timedelta(days=int(rnd.random() * args.days))
+                hour = rnd.choices(range(24), weights=_HOUR_WEIGHTS)[0]
+                when = day.replace(hour=hour, minute=rnd.randint(0, 59), second=rnd.randint(0, 59))
+                if when > now:
+                    continue
                 if when.astimezone().weekday() >= 5 and rnd.random() < 0.8:
                     continue
                 jobs.append(AgentJob(record_id=record, job_id=record % 9999, document=f"documento_{record}.pdf",

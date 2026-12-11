@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Department, GroupMember, PrintJob, Printer, PrintServer, User, UserGroup
-from app.services.periods import local_day, local_range, month_bounds
+from app.services.periods import local_day, local_hour_dow, local_range, month_bounds
 
 GroupBy = Literal["user", "department", "printer", "server", "client", "day", "month", "group"]
 
@@ -213,3 +213,88 @@ def quota_status(db: Session, day: date) -> dict:
     key = lambda x: (order[x["status"]], -(x["pct"] or 0), -x["used"])  # noqa: E731
     return {"month": start.isoformat()[:7], "users": sorted(users, key=key),
             "departments": sorted(departments, key=key), "groups": sorted(groups, key=key)}
+
+
+SIZE_BUCKETS = (("1", 1, 1), ("2 a 5", 2, 5), ("6 a 10", 6, 10), ("11 a 20", 11, 20), ("21 a 50", 21, 50),
+                ("51 a 100", 51, 100), ("Mais de 100", 101, None))
+
+
+def previous_period(start: date, end: date) -> tuple[date, date]:
+    """Período imediatamente anterior, com o mesmo número de dias."""
+    span = (end - start).days + 1
+    prev_end = start - timedelta(days=1)
+    return prev_end - timedelta(days=span - 1), prev_end
+
+
+def _compare(cur: list[dict], prev: list[dict]) -> list[dict]:
+    """Acrescenta páginas e custo do período anterior a cada linha do período atual (mesmo id)."""
+    by_id = {(r["id"], r["name"]): r for r in prev}
+    out = []
+    for r in cur:
+        p = by_id.get((r["id"], r["name"]))
+        out.append({**r, "prev_pages": p["pages"] if p else 0, "prev_cost": p["cost"] if p else Decimal("0.00")})
+    return out
+
+
+def analytics(db: Session, start: date, end: date, where: tuple = (), top: int = 10) -> dict:
+    """Visão analítica dos relatórios: comparação entre períodos, tendência, mapa de calor e distribuições."""
+    pstart, pend = previous_period(start, end)
+    period = _in_period(start, end, where=where)
+
+    # mapa de calor: dia da semana x hora
+    hour, dow = local_hour_dow(db, PrintJob.printed_at)
+    heat = [{"dow": int(d), "hour": int(hr), "pages": int(pg), "jobs": int(j)}
+            for hr, d, pg, j in db.execute(select(hour, dow, _total_pages, _jobs).where(*period).group_by(hour, dow)).all()]
+
+    # tamanho dos trabalhos (páginas por trabalho)
+    bucket = case(*[((PrintJob.total_pages <= hi) if hi else (PrintJob.total_pages >= lo), label)
+                    for label, lo, hi in SIZE_BUCKETS], else_="Mais de 100")
+    size_rows = dict((b, (int(j), int(pg))) for b, j, pg in
+                     db.execute(select(bucket, _jobs, _total_pages).where(*period).group_by(bucket)).all())
+    sizes = [{"bucket": label, "jobs": size_rows.get(label, (0, 0))[0], "pages": size_rows.get(label, (0, 0))[1]}
+             for label, _, _ in SIZE_BUCKETS]
+
+    # frente e verso
+    duplex_rows = dict((d, int(pg)) for d, pg in
+                       db.execute(select(PrintJob.duplex, _total_pages).where(*period).group_by(PrintJob.duplex)).all())
+
+    # custo por centro de custo
+    cc = func.coalesce(Department.cost_center, "Sem centro de custo")
+    cost_centers = [{"name": n, "pages": int(pg), "cost": Decimal(c).quantize(Decimal("0.01"))} for n, pg, c in db.execute(
+        select(cc, _total_pages, _total_cost).outerjoin(Department, PrintJob.department_id == Department.id)
+        .where(*period).group_by(cc).order_by(_total_cost.desc()).limit(top)).all()]
+
+    # tendência dos últimos 12 meses até o fim do período
+    first = end.replace(day=1)
+    for _ in range(11):
+        first = (first - timedelta(days=1)).replace(day=1)
+    months = {r["name"]: r for r in grouped(db, first, end, "month", where=where)}
+    monthly, cur = [], first
+    while cur <= end:
+        key = cur.isoformat()[:7]
+        r = months.get(key)
+        monthly.append({"month": key, "pages": r["pages"] if r else 0, "color_pages": r["color_pages"] if r else 0,
+                        "cost": r["cost"] if r else Decimal("0.00")})
+        cur = (cur + timedelta(days=32)).replace(day=1)
+
+    def compared(by: GroupBy) -> list[dict]:
+        return _compare(grouped(db, start, end, by, top, where=where), grouped(db, pstart, pend, by, where=where))
+
+    return {
+        "period": {"start": start, "end": end},
+        "previous_period": {"start": pstart, "end": pend},
+        "kpis": kpis(db, start, end, where=where),
+        "previous": kpis(db, pstart, pend, where=where),
+        "daily": daily(db, start, end, where=where),
+        "previous_daily": daily(db, pstart, pend, where=where),
+        "monthly": monthly,
+        "heatmap": heat,
+        "sizes": sizes,
+        "duplex": {"duplex_pages": duplex_rows.get(True, 0), "simplex_pages": duplex_rows.get(False, 0),
+                   "unknown_pages": duplex_rows.get(None, 0)},
+        "departments": compared("department"),
+        "printers": compared("printer"),
+        "servers": compared("server"),
+        "users": compared("user"),
+        "cost_centers": cost_centers,
+    }

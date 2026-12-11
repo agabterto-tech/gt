@@ -125,6 +125,13 @@ def dashboard(p: tuple[date, date] = Depends(period), flt: tuple = Depends(job_f
     }
 
 
+@router.get("/analytics")
+def analytics(p: tuple[date, date] = Depends(period), flt: tuple = Depends(job_filter), db: Session = Depends(get_db),
+              _: Principal = Depends(current_principal)) -> dict:
+    """Gráficos comparativos dos relatórios (somente leitura, mesmos filtros e escopo do painel)."""
+    return reports.analytics(db, *p, where=flt)
+
+
 REPORT_META = {
     "user": ("Consumo por usuário", ["Usuário", "Nome"]),
     "department": ("Consumo por setor / centro de custo", ["Setor", "Centro de custo"]),

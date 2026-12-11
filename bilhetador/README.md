@@ -28,6 +28,10 @@ Detalhes de arquitetura, modelo de dados e decisões em [docs/ARQUITETURA.md](do
   ranking de usuários, setores e impressoras, e saúde dos agentes.
 - **Relatórios** por setor, usuário, impressora e servidor, e **extrato** filtrável, todos com
   exportação CSV pronta para Excel pt-BR.
+- **Gráficos comparativos** nos relatórios: período atual contra o anterior (indicadores e tendência
+  diária), tendência de 12 meses PB e cor, mapa de calor por dia da semana e hora, uso por hora e por
+  dia, tamanho dos trabalhos, composição (cor, frente e verso, servidores), setores, impressoras e
+  usuários contra o período anterior, e custo por centro de custo. Cada gráfico tem a tabela dos dados.
 - **Auditoria** de logins e alterações administrativas.
 
 ## Implantação
