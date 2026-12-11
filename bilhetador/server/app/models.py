@@ -634,3 +634,10 @@ class ArchivedCopy(Base):
     sha256: Mapped[str] = mapped_column(String(64))          # do arquivo original, para conferência
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     download_count: Mapped[int] = mapped_column(Integer, default=0)
+    # PDF gerado no servidor para visualizar no navegador (o original continua guardado)
+    pdf_status: Mapped[str | None] = mapped_column(String(12))  # None=na fila | convertendo | ok | falhou | indisponivel
+    pdf_rel_path: Mapped[str | None] = mapped_column(String(128))
+    pdf_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    pdf_error: Mapped[str | None] = mapped_column(String(255))
+    pdf_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    view_count: Mapped[int] = mapped_column(Integer, default=0)

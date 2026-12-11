@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     # Cópias das impressões: pasta (volume) onde ficam os arquivos comprimidos e criptografados.
     # Prazo, tamanho máximo e espaço mínimo livre são ajustados no painel (Segurança > Cópias das impressões).
     archive_dir: str = "/data/archive"
+    # Conversão das cópias para PDF (Ghostscript/GhostPCL/GhostXPS, já incluídos na imagem Docker)
+    pdf_convert_enabled: bool = True
+    pdf_gs_bin: str = "gs"
+    pdf_gpcl6_bin: str = "gpcl6"
+    pdf_gxps_bin: str = "gxps"
+    pdf_timeout_seconds: int = 120
+    pdf_max_mb: int = 200
 
     # E-mail de alertas (SMTP). Sem SMTP_HOST os alertas aparecem só no painel.
     smtp_host: str | None = None

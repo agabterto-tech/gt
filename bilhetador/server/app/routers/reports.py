@@ -336,7 +336,8 @@ def job_detail(job_id: int, db: Session = Depends(get_db), who: Principal = Depe
     archived = None
     if copy is not None and who.can("ver_copias"):
         archived = {"id": copy.id, "format": copy.file_format, "format_label": archive.FORMAT_LABEL.get(copy.file_format),
-                    "size_bytes": copy.size_bytes, "expires_at": archive.expires_at(copy, archive.get_config(db))}
+                    "size_bytes": copy.size_bytes, "expires_at": archive.expires_at(copy, archive.get_config(db)),
+                    "pdf": copy.pdf_status == "ok", "pdf_status": copy.pdf_status or "fila"}
     return {**_to_out(row, who.can("ver_documentos")).model_dump(), "archive": archived, "server_id": job.server_id,
             "department_id": job.department_id, "spool_job_id": job.spool_job_id, "event_record_id": job.event_record_id,
             "port": job.port, "size_bytes": job.size_bytes, "ingested_at": job.ingested_at,
