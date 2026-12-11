@@ -39,3 +39,13 @@ def local_day(db: Session, column: ColumnElement) -> ColumnElement:
     offset = datetime.now(tz()).utcoffset() or timedelta()
     hours = int(offset.total_seconds() // 3600)
     return func.date(column, f"{hours:+d} hours")
+
+
+def local_hour_dow(db: Session, column: ColumnElement) -> tuple[ColumnElement, ColumnElement]:
+    """Hora (0-23) e dia da semana (0 = domingo) locais de um timestamp UTC, para o mapa de calor."""
+    if db.get_bind().dialect.name == "postgresql":
+        local = func.timezone(get_settings().timezone, column)
+        return func.extract("hour", local), func.extract("dow", local)
+    offset = datetime.now(tz()).utcoffset() or timedelta()
+    shift = f"{int(offset.total_seconds() // 3600):+d} hours"
+    return func.strftime("%H", column, shift), func.strftime("%w", column, shift)
