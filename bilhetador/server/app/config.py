@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     eco_co2_g_per_sheet: float = 4.6
     eco_wh_per_sheet: float = 13.0
     max_batch_size: int = 500
+    # Cópias das impressões: pasta (volume) onde ficam os arquivos comprimidos e criptografados.
+    # Prazo, tamanho máximo e espaço mínimo livre são ajustados no painel (Segurança > Cópias das impressões).
+    archive_dir: str = "/data/archive"
 
     # E-mail de alertas (SMTP). Sem SMTP_HOST os alertas aparecem só no painel.
     smtp_host: str | None = None

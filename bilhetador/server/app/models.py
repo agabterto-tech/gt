@@ -596,3 +596,41 @@ class PortalOrder(Base):
     printer_id: Mapped[int | None] = mapped_column(Integer, index=True)
     ticket_id: Mapped[int | None] = mapped_column(Integer)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ArchiveSettings(Base):
+    """Arquivo de cópias das impressões (linha única, id=1): rodízio por dias, desligado por padrão."""
+
+    __tablename__ = "archive_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    retention_days: Mapped[int] = mapped_column(Integer, default=30)
+    max_file_mb: Mapped[int] = mapped_column(Integer, default=50)
+    min_free_gb: Mapped[int] = mapped_column(Integer, default=5)
+    last_purge_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_purge_files: Mapped[int | None] = mapped_column(Integer)
+    last_purge_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    updated_by: Mapped[str | None] = mapped_column(String(128))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ArchivedCopy(Base):
+    """Cópia do arquivo de spool de um trabalho, comprimida e criptografada em disco.
+
+    O registro do trabalho (print_jobs) nunca é apagado pelo rodízio: só a cópia some depois do prazo.
+    """
+
+    __tablename__ = "archived_copies"
+    __table_args__ = (Index("ix_archived_stored_at", "stored_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("print_jobs.id"), unique=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("print_servers.id"))
+    rel_path: Mapped[str] = mapped_column(String(128))       # relativo à pasta do arquivo; nome aleatório
+    file_format: Mapped[str] = mapped_column(String(16))     # emf | pcl | postscript | pdf | xps | outro
+    size_bytes: Mapped[int] = mapped_column(BigInteger)      # tamanho original do spool
+    stored_bytes: Mapped[int] = mapped_column(BigInteger)    # ocupado em disco (comprimido + criptografado)
+    sha256: Mapped[str] = mapped_column(String(64))          # do arquivo original, para conferência
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    download_count: Mapped[int] = mapped_column(Integer, default=0)

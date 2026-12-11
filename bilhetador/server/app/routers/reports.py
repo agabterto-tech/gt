@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.config import get_settings
-from app.models import Department, PrintJob, Printer, PrintServer, User, UserGroup
+from app.models import ArchivedCopy, Department, PrintJob, Printer, PrintServer, User, UserGroup
 from app.schemas import JobOut, ManualJobIn, Page
 from app.security import Principal, audit, current_principal, require
-from app.services import manual, reports
+from app.services import archive, manual, reports
 from app.services.exporter import Col, export
 from app.services.ingest import normalize_username
 from app.services.periods import local_range, today_local, tz
@@ -332,7 +332,12 @@ def job_detail(job_id: int, db: Session = Depends(get_db), who: Principal = Depe
         raise HTTPException(404, "Impressão não encontrada")
     job = row[0]
     printer = db.get(Printer, job.printer_id)
-    return {**_to_out(row, who.can("ver_documentos")).model_dump(), "server_id": job.server_id,
+    copy = db.scalar(select(ArchivedCopy).where(ArchivedCopy.job_id == job.id))
+    archived = None
+    if copy is not None and who.can("ver_copias"):
+        archived = {"id": copy.id, "format": copy.file_format, "format_label": archive.FORMAT_LABEL.get(copy.file_format),
+                    "size_bytes": copy.size_bytes, "expires_at": archive.expires_at(copy, archive.get_config(db))}
+    return {**_to_out(row, who.can("ver_documentos")).model_dump(), "archive": archived, "server_id": job.server_id,
             "department_id": job.department_id, "spool_job_id": job.spool_job_id, "event_record_id": job.event_record_id,
             "port": job.port, "size_bytes": job.size_bytes, "ingested_at": job.ingested_at,
             "manual": job.event_record_id < 0, "printer_location": printer.location if printer else None,

@@ -12,6 +12,12 @@
     fila local (queue\) quando a API está indisponível. Reenvios são seguros: a API é idempotente
     pelo RecordId do evento 307.
 
+    Cópias das impressões (opcional, instalado com -EnableArchive e ligado no painel): o agente liga
+    "Manter documentos impressos" nas filas, envia o arquivo de spool de cada trabalho ao servidor
+    central e em seguida remove o trabalho guardado da fila. O rodízio (padrão 30 dias) é feito no
+    servidor central. Trabalhos guardados há mais de 24 h são removidos mesmo sem envio, para não
+    encher o disco do servidor de impressão.
+
     Executado pela tarefa agendada criada por Install-Agent.ps1 (conta SYSTEM, a cada minuto).
 #>
 [CmdletBinding()]
@@ -22,7 +28,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$AgentVersion = '1.2.0'
+$AgentVersion = '1.3.0'
 $LogName      = 'Microsoft-Windows-PrintService/Operational'
 $ConfigPath   = Join-Path $BaseDir 'agent.json'
 $KeyPath      = Join-Path $BaseDir 'agent.key'
@@ -33,6 +39,12 @@ $CorrelationWindow = 2000   # registros relidos para encontrar o 805 de cada 307
 $MaxQueueFiles     = 5000
 $InventoryEveryMin = 60     # inventário das impressoras (Get-Printer + SNMP) a cada hora
 $SnmpBudgetSec     = 240    # tempo máximo por rodada consultando impressoras via SNMP
+$ArchiveDir        = Join-Path $BaseDir 'archive'
+$ArchivePendingPath = Join-Path $BaseDir 'archive-pending.json'
+$ArchiveBudgetSec  = 40     # tempo máximo por rodada enviando cópias (a tarefa roda a cada minuto)
+$ArchiveMaxTries   = 30     # tentativas (1 por minuto) para achar o arquivo ou o trabalho no servidor central
+$ArchiveMaxPending = 20000
+$ArchiveLocalHours = 24     # trabalho guardado na fila há mais que isso é removido mesmo sem envio
 
 Add-Type -AssemblyName System.Security
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -282,6 +294,195 @@ function Save-ToQueue($Batch) {
     $Batch | ConvertTo-Json -Depth 5 -Compress | Set-Content -Path (Join-Path $QueueDir $name) -Encoding UTF8
 }
 
+# ---------------- cópias das impressões ----------------
+function Test-ArchiveAllowed($Config) {
+    # Dupla confirmação: instalado com -EnableArchive (agent.json) e ligado no painel
+    return [bool]($Config.PSObject.Properties['ArchiveEnabled'] -and $Config.ArchiveEnabled)
+}
+
+function Get-ArchivePending {
+    if (Test-Path $ArchivePendingPath) {
+        $list = @(Get-Content $ArchivePendingPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        return ,(New-Object System.Collections.Generic.List[object] (,[object[]]$list))
+    }
+    return ,(New-Object System.Collections.Generic.List[object])
+}
+
+function Save-ArchivePending($List) {
+    $tmp = "$ArchivePendingPath.tmp"
+    ConvertTo-Json -InputObject @($List.ToArray()) -Depth 3 -Compress | Set-Content -Path $tmp -Encoding UTF8
+    Move-Item $tmp $ArchivePendingPath -Force
+}
+
+function Get-ManagedPrinters($State) {
+    if ($State.PSObject.Properties['ArchiveKeptPrinters'] -and $State.ArchiveKeptPrinters) { return @($State.ArchiveKeptPrinters) }
+    return @()
+}
+
+function Remove-KeptJobs([string[]]$Printers, [int]$OlderThanHours) {
+    # Remove só trabalhos já impressos (guardados), nunca os que estão na fila esperando impressão
+    $limit = (Get-Date).AddHours(-$OlderThanHours)
+    $n = 0
+    foreach ($name in $Printers) {
+        foreach ($pj in @(Get-PrintJob -PrinterName $name -ErrorAction SilentlyContinue)) {
+            if ("$($pj.JobStatus)" -match 'Printed|Retained' -and $pj.SubmittedTime -lt $limit) {
+                Remove-PrintJob -InputObject $pj -ErrorAction SilentlyContinue
+                $n++
+            }
+        }
+    }
+    if ($n) { Write-Log "Cópias: $n trabalho(s) guardado(s) removido(s) da fila sem envio" 'WARN' }
+}
+
+function Sync-KeepPrintedJobs([bool]$On, $State) {
+    # Liga "Manter documentos impressos" nas filas; ao desligar, só mexe nas que o próprio agente ligou
+    Import-Module PrintManagement -ErrorAction Stop
+    $managed = New-Object System.Collections.Generic.List[string]
+    foreach ($n in Get-ManagedPrinters $State) { $managed.Add([string]$n) }
+    if ($On) {
+        foreach ($pr in Get-Printer -ErrorAction Stop) {
+            if (-not $pr.KeepPrintedJobs) {
+                try {
+                    Set-Printer -Name $pr.Name -KeepPrintedJobs $true -ErrorAction Stop
+                    if (-not $managed.Contains($pr.Name)) { $managed.Add($pr.Name) }
+                    Write-Log "Cópias: 'Manter documentos impressos' ligado em $($pr.Name)"
+                } catch { Write-Log "Cópias: não foi possível ligar em $($pr.Name): $($_.Exception.Message)" 'WARN' }
+            }
+        }
+    } elseif ($managed.Count) {
+        Remove-KeptJobs $managed.ToArray() 0
+        foreach ($name in $managed) {
+            try { Set-Printer -Name $name -KeepPrintedJobs $false -ErrorAction Stop; Write-Log "Cópias: desligado em $name" }
+            catch { Write-Log "Cópias: não foi possível desligar em ${name}: $($_.Exception.Message)" 'WARN' }
+        }
+        $managed.Clear()
+    }
+    $State | Add-Member -NotePropertyName ArchiveKeptPrinters -NotePropertyValue @($managed.ToArray()) -Force
+}
+
+function Get-SpoolDir {
+    $dir = $null
+    try { $dir = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' -ErrorAction Stop).DefaultSpoolDirectory } catch { }
+    if (-not $dir) { $dir = Join-Path $env:windir 'System32\spool\PRINTERS' }
+    return $dir
+}
+
+function Find-SpoolFile([string]$SpoolDir, $Item) {
+    # 1) Trabalho guardado na fila com o mesmo número e horário: arquivo NNNNN.SPL do próprio trabalho
+    $printedAt = [datetime]::Parse([string]$Item.printed_at, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    if ($null -ne $Item.job_id) {
+        $pj = Get-PrintJob -PrinterName $Item.printer -ID ([uint32]$Item.job_id) -ErrorAction SilentlyContinue
+        if ($pj -and [Math]::Abs(($pj.SubmittedTime.ToUniversalTime() - $printedAt).TotalMinutes) -le 60) {
+            $byId = Join-Path $SpoolDir ('{0:D5}.SPL' -f [int]$Item.job_id)
+            if (Test-Path -LiteralPath $byId) { return $byId }
+        }
+    }
+    # 2) Sem número confiável: arquivo do mesmo horário com o tamanho informado no evento 307, se for único
+    if ($Item.size_bytes) {
+        $cands = @(Get-ChildItem -LiteralPath $SpoolDir -Filter '*.SPL' -ErrorAction SilentlyContinue | Where-Object {
+            $_.Length -eq [long]$Item.size_bytes -and [Math]::Abs(($_.LastWriteTimeUtc - $printedAt).TotalMinutes) -le 10 })
+        if ($cands.Count -eq 1) { return $cands[0].FullName }
+    }
+    return $null
+}
+
+function Send-ArchiveFile($Config, [string]$ApiKey, [long]$RecordId, [string]$File) {
+    $uri = $Config.ApiUrl.TrimEnd('/') + "/api/v1/agent/archive?record_id=$RecordId"
+    try {
+        $r = Invoke-WebRequest -Uri $uri -Method Post -InFile $File -ContentType 'application/octet-stream' `
+            -Headers @{ 'X-Agent-Key' = $ApiKey } -TimeoutSec 300 -UseBasicParsing
+        return [int]$r.StatusCode
+    } catch {
+        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { return [int]$_.Exception.Response.StatusCode }
+        throw
+    }
+}
+
+function Add-ArchivePending($Jobs, $State, $Config) {
+    # Anota os trabalhos lidos nesta rodada, mesmo com a API fora: a cópia segue depois do lote
+    if (-not (Test-ArchiveAllowed $Config) -or $Jobs.Count -eq 0) { return }
+    if (-not ($State.PSObject.Properties['ArchiveOn'] -and $State.ArchiveOn)) { return }
+    $pending = Get-ArchivePending
+    foreach ($j in $Jobs) {
+        if ($pending.Count -ge $ArchiveMaxPending) { Write-Log 'Cópias: lista de pendentes cheia; trabalhos novos ficam sem cópia' 'WARN'; break }
+        $pending.Add([pscustomobject]@{ record_id = $j.record_id; job_id = $j.job_id; printer = $j.printer
+            size_bytes = $j.size_bytes; printed_at = $j.printed_at; tries = 0 })
+    }
+    Save-ArchivePending $pending
+}
+
+function Invoke-Archive($State, $Config, [string]$ApiKey) {
+    if (-not (Test-ArchiveAllowed $Config)) { return }
+    $remote = Invoke-RestMethod -Uri ($Config.ApiUrl.TrimEnd('/') + '/api/v1/agent/archive') -Method Get `
+        -Headers @{ 'X-Agent-Key' = $ApiKey } -TimeoutSec 30 -UseBasicParsing
+    Sync-KeepPrintedJobs ([bool]$remote.enabled) $State
+    $State | Add-Member -NotePropertyName ArchiveOn -NotePropertyValue ([bool]$remote.enabled) -Force
+    if (-not $remote.enabled) {
+        if (Test-Path $ArchivePendingPath) { Remove-Item $ArchivePendingPath -Force }
+        return
+    }
+    $pending = Get-ArchivePending
+    $managed = Get-ManagedPrinters $State
+    if (-not $remote.accepting) {
+        Write-Log "Cópias: servidor central não está aceitando ($($remote.reason)); trabalhos ficam guardados até $ArchiveLocalHours h" 'WARN'
+        Save-ArchivePending $pending
+        Remove-KeptJobs $managed $ArchiveLocalHours
+        return
+    }
+    if (-not (Test-Path $ArchiveDir)) { New-Item -ItemType Directory -Path $ArchiveDir -Force | Out-Null }
+    $spoolDir = Get-SpoolDir
+    $maxBytes = [long]$remote.max_file_mb * 1MB
+    $left = New-Object System.Collections.Generic.List[object]
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $sent = 0; $stop = $false
+    foreach ($item in $pending) {
+        if ($stop -or $clock.Elapsed.TotalSeconds -ge $ArchiveBudgetSec) { $left.Add($item); continue }
+        $path = Find-SpoolFile $spoolDir $item
+        if (-not $path) {
+            $item.tries = [int]$item.tries + 1
+            if ($item.tries -lt $ArchiveMaxTries) { $left.Add($item) }
+            else { Write-Log "Cópias: arquivo de spool do trabalho $($item.job_id) ($($item.printer)) não encontrado; sem cópia" 'WARN' }
+            continue
+        }
+        $tmp = Join-Path $ArchiveDir ([guid]::NewGuid().ToString('N') + '.spl')
+        try {
+            # Cópia com compartilhamento: o spooler pode manter o arquivo aberto
+            $src = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+            try {
+                if ($src.Length -gt $maxBytes) { $code = 413 }
+                else {
+                    $dst = [IO.File]::Create($tmp)
+                    try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+                    $code = $null
+                }
+            } finally { $src.Dispose() }
+            if ($null -eq $code) { $code = Send-ArchiveFile $Config $ApiKey ([long]$item.record_id) $tmp }
+            switch ($code) {
+                { $_ -in 200, 201 } { $sent++; Remove-PrintJob -PrinterName $item.printer -ID ([uint32]$item.job_id) -ErrorAction SilentlyContinue }
+                413 { Write-Log "Cópias: trabalho $($item.job_id) acima de $($remote.max_file_mb) MB; sem cópia" 'WARN'
+                      Remove-PrintJob -PrinterName $item.printer -ID ([uint32]$item.job_id) -ErrorAction SilentlyContinue }
+                409 { $stop = $true }                       # desligado no painel durante a rodada
+                507 { $stop = $true; $left.Add($item) }     # pouco espaço no servidor central
+                default {
+                    $item.tries = [int]$item.tries + 1
+                    if ($item.tries -lt $ArchiveMaxTries) { $left.Add($item) }
+                    else { Write-Log "Cópias: trabalho $($item.job_id) recusado ($code); sem cópia" 'WARN' }
+                }
+            }
+        } catch {
+            $item.tries = [int]$item.tries + 1
+            if ($item.tries -lt $ArchiveMaxTries) { $left.Add($item) }
+            Write-Log "Cópias: falha ao enviar o trabalho $($item.job_id): $($_.Exception.Message)" 'WARN'
+        } finally {
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Save-ArchivePending $left
+    if ($sent) { Write-Log "Cópias enviadas: $sent (pendentes: $($left.Count))" }
+    Remove-KeptJobs $managed $ArchiveLocalHours
+}
+
 # ---------------- execução ----------------
 $mutex = New-Object Threading.Mutex($false, 'Global\BilhetadorAgent')
 if (-not $mutex.WaitOne(0)) { exit 0 }   # execução anterior ainda ativa
@@ -295,6 +496,8 @@ try {
     try { Send-Queue $config $apiKey } catch { $apiUp = $false; Write-Log "API indisponível ao reenviar fila: $($_.Exception.Message)" 'WARN' }
 
     $jobs = Read-PrintJobs ([long]$state.LastRecordId)
+    try { Add-ArchivePending $jobs $state $config }
+    catch { Write-Log "Cópias: falha ao anotar pendentes: $($_.Exception.Message)" 'WARN' }
     for ($i = 0; $i -lt $jobs.Count; $i += $batchSize) {
         $slice = $jobs.GetRange($i, [Math]::Min($batchSize, $jobs.Count - $i))
         $batch = [ordered]@{ agent_version = $AgentVersion; jobs = $slice.ToArray() }
@@ -319,6 +522,8 @@ try {
         catch { Write-Log "Inventário falhou: $($_.Exception.Message)" 'WARN' }
         try { Send-Json '/api/v1/agent/heartbeat' @{ agent_version = $AgentVersion } $config $apiKey | Out-Null }
         catch { Write-Log "Heartbeat falhou: $($_.Exception.Message)" 'WARN' }
+        try { Invoke-Archive $state $config $apiKey; Save-State $state }
+        catch { Write-Log "Cópias das impressões falharam: $($_.Exception.Message)" 'WARN' }
     }
 } catch {
     Write-Log "Erro na coleta: $($_.Exception.Message)" 'ERROR'

@@ -5,6 +5,7 @@
 .EXAMPLE
     .\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_xxx
     .\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_xxx -ImportHistory
+    .\Install-Agent.ps1 -ApiUrl https://bilhetador.empresa.local -ApiKey blt_xxx -EnableArchive
 
 .NOTES
     Executar como Administrador. A chave é obtida em "Servidores > Cadastrar servidor" no painel
@@ -19,6 +20,7 @@ param(
     [string]$SnmpCommunity = 'public',   # comunidade SNMP de leitura das impressoras (toner)
     [switch]$NoSnmp,
     [switch]$EnableControl,          # instala também o agente de controle (regras, cotas e liberação)
+    [switch]$EnableArchive,          # permite guardar cópias das impressões (só age depois de ligado no painel)
     [int]$IntervalMinutes = 1,
     [int]$LogSizeMB = 256,
     [string]$BaseDir = "$env:ProgramData\Bilhetador"
@@ -60,7 +62,8 @@ Set-Acl -Path $BaseDir -AclObject $acl
 Write-Host '3/5 Gravando configuração e chave (protegida por DPAPI da máquina)...'
 Copy-Item (Join-Path $PSScriptRoot 'Bilhetador-Agent.ps1') $BaseDir -Force
 Copy-Item (Join-Path $PSScriptRoot 'Bilhetador-Control.ps1') $BaseDir -Force
-@{ ApiUrl = $ApiUrl; BatchSize = 500; SnmpEnabled = (-not $NoSnmp); SnmpCommunity = $SnmpCommunity; InventoryMinutes = 60 } | ConvertTo-Json | Set-Content "$BaseDir\agent.json" -Encoding UTF8
+@{ ApiUrl = $ApiUrl; BatchSize = 500; SnmpEnabled = (-not $NoSnmp); SnmpCommunity = $SnmpCommunity; InventoryMinutes = 60
+   ArchiveEnabled = [bool]$EnableArchive } | ConvertTo-Json | Set-Content "$BaseDir\agent.json" -Encoding UTF8
 $protected = [Security.Cryptography.ProtectedData]::Protect(
     [Text.Encoding]::UTF8.GetBytes($ApiKey), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
 [IO.File]::WriteAllBytes("$BaseDir\agent.key", $protected)
@@ -99,6 +102,11 @@ if ($EnableControl) {
     Register-ScheduledTask -TaskName 'Bilhetador Control' -Action $cAction -Trigger $cTriggers -Settings $cSettings `
         -Principal $principal -Description 'Controle de impressão do Bilhetador (regras, cotas e liberação)' -Force | Out-Null
     Start-ScheduledTask -TaskName 'Bilhetador Control'
+}
+
+if ($EnableArchive) {
+    Write-Host '+   Cópias das impressões permitidas neste servidor. Ligue em Segurança > Cópias das impressões no painel;'
+    Write-Host '    o agente então ativa "Manter documentos impressos" nas filas e envia cada cópia ao servidor central.'
 }
 
 Write-Host "Instalação concluída. Logs em $BaseDir\logs\agent.log" -ForegroundColor Green
