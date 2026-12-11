@@ -28,7 +28,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$AgentVersion = '1.3.0'
+$AgentVersion = '1.3.1'
 $LogName      = 'Microsoft-Windows-PrintService/Operational'
 $ConfigPath   = Join-Path $BaseDir 'agent.json'
 $KeyPath      = Join-Path $BaseDir 'agent.key'
@@ -300,10 +300,31 @@ function Test-ArchiveAllowed($Config) {
     return [bool]($Config.PSObject.Properties['ArchiveEnabled'] -and $Config.ArchiveEnabled)
 }
 
+function ConvertTo-PendingList($Parsed) {
+    # No Windows PowerShell 5.1 o ConvertFrom-Json devolve o array inteiro como UM objeto (e "[]" vira um
+    # array vazio dentro da lista). Os dois foreach achatam os dois casos e descartam itens incompletos.
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($outer in @($Parsed)) {
+        foreach ($item in @($outer)) {
+            if ($null -ne $item -and $item -isnot [array] -and $item.PSObject.Properties['record_id'] -and
+                $item.PSObject.Properties['printed_at'] -and $item.PSObject.Properties['printer']) {
+                if (-not $item.PSObject.Properties['tries']) { $item | Add-Member -NotePropertyName tries -NotePropertyValue 0 }
+                if (-not $item.PSObject.Properties['job_id']) { $item | Add-Member -NotePropertyName job_id -NotePropertyValue $null }
+                if (-not $item.PSObject.Properties['size_bytes']) { $item | Add-Member -NotePropertyName size_bytes -NotePropertyValue $null }
+                $list.Add($item)
+            }
+        }
+    }
+    return ,$list
+}
+
 function Get-ArchivePending {
     if (Test-Path $ArchivePendingPath) {
-        $list = @(Get-Content $ArchivePendingPath -Raw -Encoding UTF8 | ConvertFrom-Json)
-        return ,(New-Object System.Collections.Generic.List[object] (,[object[]]$list))
+        $raw = Get-Content $ArchivePendingPath -Raw -Encoding UTF8
+        if ($raw -and $raw.Trim()) {
+            try { return ,(ConvertTo-PendingList ($raw | ConvertFrom-Json)) }
+            catch { Write-Log "Cópias: lista de pendentes ilegível, recomeçando: $($_.Exception.Message)" 'WARN' }
+        }
     }
     return ,(New-Object System.Collections.Generic.List[object])
 }
@@ -334,13 +355,35 @@ function Remove-KeptJobs([string[]]$Printers, [int]$OlderThanHours) {
     if ($n) { Write-Log "Cópias: $n trabalho(s) guardado(s) removido(s) da fila sem envio" 'WARN' }
 }
 
+function Test-ArchivePrinter($Printer) {
+    # Só filas compartilhadas do próprio servidor: fora impressoras redirecionadas de sessões RDP,
+    # conexões com outros servidores, Fax e impressoras virtuais locais (PDF, XPS, OneNote).
+    if (-not $Printer.Shared) { return $false }
+    if ("$($Printer.Type)" -eq 'Connection') { return $false }
+    if ($Printer.Name -match 'redirecionad|redirected|^Fax\b|^Microsoft (Print to PDF|XPS Document Writer)|OneNote') { return $false }
+    return $true
+}
+
 function Sync-KeepPrintedJobs([bool]$On, $State) {
     # Liga "Manter documentos impressos" nas filas; ao desligar, só mexe nas que o próprio agente ligou
     Import-Module PrintManagement -ErrorAction Stop
     $managed = New-Object System.Collections.Generic.List[string]
     foreach ($n in Get-ManagedPrinters $State) { $managed.Add([string]$n) }
     if ($On) {
-        foreach ($pr in Get-Printer -ErrorAction Stop) {
+        $all = @(Get-Printer -ErrorAction Stop)
+        $eligible = @($all | Where-Object { Test-ArchivePrinter $_ } | ForEach-Object { $_.Name })
+        # Desfaz o que a 1.3.0 ligou em filas que não devem guardar trabalhos (redirecionadas, Fax, PDF...)
+        foreach ($name in @($managed.ToArray())) {
+            if ($eligible -notcontains $name) {
+                if ($all | Where-Object { $_.Name -eq $name }) {
+                    Remove-KeptJobs @($name) 0
+                    try { Set-Printer -Name $name -KeepPrintedJobs $false -ErrorAction Stop; Write-Log "Cópias: desligado em $name (fila não compartilhada)" }
+                    catch { Write-Log "Cópias: não foi possível desligar em ${name}: $($_.Exception.Message)" 'WARN' }
+                }
+                [void]$managed.Remove($name)
+            }
+        }
+        foreach ($pr in $all | Where-Object { $eligible -contains $_.Name }) {
             if (-not $pr.KeepPrintedJobs) {
                 try {
                     Set-Printer -Name $pr.Name -KeepPrintedJobs $true -ErrorAction Stop
