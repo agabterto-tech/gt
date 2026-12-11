@@ -2443,14 +2443,17 @@ function archiveViewer(c) {
     ? h("iframe", { class: "pdf-frame", src: `/api/v1/archive/${c.id}/view#toolbar=1&navpanes=0`, title: `Cópia da impressão ${c.document || ""}` })
     : h("div", { class: "card empty" }, h("strong", {}, PDF_STATUS[c.pdf_status] || "Sem visualização"),
       h("p", { class: "muted small" }, c.pdf_status === "indisponivel"
-        ? "Este driver envia o trabalho em EMF, formato do Windows sem conversor para PDF. O arquivo original continua disponível para download."
+        ? `${c.pdf_error || "Este formato não tem visualização."} O arquivo original continua disponível para download.`
         : c.pdf_status === "falhou" ? (c.pdf_error || "O conversor recusou o arquivo.") : "A conversão roda em segundo plano. Tente de novo em instantes."));
+  const isLabel = c.format === "zpl" || c.format === "epl";
   dlg.append(h("div", { class: "modal-body" },
     h("div", { class: "job-head" }, h("div", {}, h("p", { class: "eyebrow" }, `Cópia da impressão · ${fmtDateTime.format(new Date(c.printed_at))}`),
       h("h2", {}, c.document || "Documento"), h("p", { class: "muted small" }, [c.display_name || c.username, c.printer, `${int(c.pages)} pág.`].filter(Boolean).join(" · "))),
       h("div", { class: "job-total" }, h("strong", {}, c.format_label), h("span", {}, fmtBytes(c.size_bytes)))),
     body,
-    h("p", { class: "muted small" }, c.pdf ? "Esta visualização foi registrada na Auditoria." : null),
+    h("p", { class: "muted small" }, c.pdf ? (isLabel
+      ? "Etiqueta desenhada pelo Bilhetador a partir dos comandos enviados à impressora: textos, códigos e posições são os do arquivo, e a fonte pode diferir um pouco da impressa. Esta visualização foi registrada na Auditoria."
+      : "Esta visualização foi registrada na Auditoria.") : null),
     h("div", { class: "modal-actions" },
       c.pdf ? h("a", { class: "btn", href: `/api/v1/archive/${c.id}/view`, target: "_blank", rel: "noopener" }, "Abrir em nova aba") : null,
       c.pdf ? h("button", { type: "button", class: "btn", onclick: () => { close(); archiveDownload(c.id, "pdf"); } }, "Baixar PDF") : null,
@@ -2529,7 +2532,7 @@ async function viewArchive() {
         h("li", {}, "Aqui a cópia é comprimida e criptografada, sem o nome do usuário no arquivo. O trabalho guardado sai da fila do Windows logo depois do envio."),
         h("li", {}, `Todo dia, as cópias com mais de ${s.retention_days} dias são apagadas. O extrato, as cotas e os relatórios continuam com todo o histórico.`),
         h("li", {}, "Ver e baixar cópias exige a permissão própria, e cada download fica na Auditoria.")),
-      h("p", { class: "muted small" }, "Para permitir num servidor de impressão, reinstale o agente com -EnableArchive. Cada cópia em PCL, PostScript ou XPS é convertida para PDF e pode ser vista aqui antes de baixar. O arquivo original continua disponível. Filas que enviam EMF (recursos avançados de impressão ligados no Windows) não têm visualização."),
+      h("p", { class: "muted small" }, "Para permitir num servidor de impressão, reinstale o agente com -EnableArchive. Cada cópia em PCL, PostScript, XPS ou etiqueta (ZPL e EPL) é convertida para PDF e pode ser vista aqui antes de baixar. O arquivo original continua disponível. Filas que enviam EMF (recursos avançados de impressão ligados no Windows) não têm visualização."),
       s.usage.pdf ? h("p", { class: "muted small" }, `PDF: ${int(s.usage.pdf.ok)} prontos, ${int(s.usage.pdf.queued)} na fila, ${int(s.usage.pdf.failed)} com falha, ${int(s.usage.pdf.unavailable)} sem conversor.`
         + (Object.values(s.usage.pdf.tools).every(Boolean) ? "" : " Conversores ausentes neste servidor: atualize pela imagem Docker.")) : null,
       s.usage.formats.length ? table([

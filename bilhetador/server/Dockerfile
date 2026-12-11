@@ -25,6 +25,9 @@ COPY --from=ghostpdl /usr/local/bin/gs /usr/local/bin/gpcl6 /usr/local/bin/gxps 
 # Falha o build se algum conversor não rodar nesta imagem
 RUN gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -sOutputFile=/tmp/t.pdf -c "showpage" \
     && gpcl6 -h >/dev/null && gxps -h >/dev/null && rm -f /tmp/t.pdf
+# Fonte com acentos para a pré-visualização das etiquetas (ZPL/EPL)
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

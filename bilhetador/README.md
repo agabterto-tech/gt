@@ -238,6 +238,13 @@ plano (Ghostscript, GhostPCL e GhostXPS, compilados na imagem Docker a partir do
 O PDF também fica criptografado e entra no mesmo rodízio. Na tela, **Visualizar** abre o PDF dentro do painel,
 e cada abertura vai para a auditoria, assim como cada download (PDF ou original). Filas que enviam EMF
 ("Habilitar recursos avançados de impressão" ligado na fila do Windows) não têm visualização, só o original.
+
+**Etiquetas (ZPL e EPL):** impressoras térmicas, como Zebra, Argox e Elgin, recebem comandos da linguagem
+da etiqueta, e não uma página comum. O próprio app desenha esses comandos (textos, caixas, gráficos `^GF`/`GW`,
+código de barras e QR Code) e gera o PDF, sem programa nem serviço externo. Fontes da impressora são trocadas
+por uma de tamanho equivalente (DejaVu Sans, instalada na imagem), então a letra pode diferir um pouco da
+impressa. DataMatrix, PDF417 e outros tipos menos comuns aparecem como uma caixa com o conteúdo.
+Cópias de etiqueta gravadas antes desta versão como "Outro (RAW)" são reprocessadas sozinhas.
 O primeiro `docker compose build` depois desta versão compila os conversores e demora mais (de 5 a 15 min);
 os seguintes usam o cache. Evite `--no-cache`, que recompila tudo. As cópias são criptografadas com chave derivada da `BILHETADOR_SECRET_KEY`: trocar a chave
 torna as cópias existentes ilegíveis.
