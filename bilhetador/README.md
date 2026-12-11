@@ -33,6 +33,10 @@ Detalhes de arquitetura, modelo de dados e decisões em [docs/ARQUITETURA.md](do
   dia, tamanho dos trabalhos, composição (cor, frente e verso, servidores), setores, impressoras e
   usuários contra o período anterior, e custo por centro de custo. Cada gráfico tem a tabela dos dados.
 - **Auditoria** de logins e alterações administrativas.
+- **Cópias das impressões** com rodízio (padrão 30 dias, configurável em Segurança > Cópias das impressões):
+  o agente envia o arquivo de spool de cada trabalho, o servidor guarda comprimido e criptografado e
+  uma rotina diária apaga as cópias mais antigas que o prazo. O extrato e os relatórios mantêm todo o
+  histórico. Desligado por padrão; ver e baixar exige permissão própria e cada download vai para a auditoria.
 
 ## Implantação
 
@@ -214,3 +218,22 @@ e nunca volta para a tela. O Bilhetador então, com a sessão de cada sede:
 
 A integração usa as mesmas páginas e os mesmos handlers que o navegador usa. Se a Futura mudar o site, a
 sincronização mostra "Falha" no painel e os pedidos voltam a sair por e-mail, sem perder nada.
+
+
+## Cópias das impressões (rodízio de 30 dias)
+
+1. Atualize o servidor central (`git pull`, `docker compose build`, `docker compose up -d`). O volume
+   `archive` guarda os arquivos em `/data/archive`. Na instalação Windows sem Docker, acrescente ao `.env`
+   `BILHETADOR_ARCHIVE_DIR=C:\Bilhetador\data\archive` e reinicie a tarefa.
+2. Em cada servidor de impressão, reinstale o agente com `-EnableArchive` (mesmos parâmetros de antes).
+3. No painel, em **Segurança > Cópias das impressões**, marque "Guardar cópias", confirme o aviso aos
+   colaboradores (LGPD) e ajuste o prazo (padrão 30 dias), o tamanho máximo por arquivo e o espaço livre mínimo.
+
+O agente liga "Manter documentos impressos" nas filas, envia cada cópia e remove o trabalho guardado da
+fila. Se o servidor central ficar fora, os trabalhos guardados há mais de 24 h são removidos para não encher
+o disco do servidor de impressão. O arquivo baixado sai no formato do driver (PCL, PostScript, XPS, PDF ou
+EMF do Windows). As cópias são criptografadas com chave derivada da `BILHETADOR_SECRET_KEY`: trocar a chave
+torna as cópias existentes ilegíveis.
+
+Estimativa de espaço: com 5 a 20 mil trabalhos por dia, conte de 5 a 50 GB por dia antes da compressão,
+conforme o driver. Acompanhe o indicador "Média por dia" e a previsão para o prazo na própria tela.

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import access, admin, agent, alerts, auth, branding, control, groups, portal, reports, schedules, smtp, supplies, tickets, users, vendor_portal
+from app.routers import access, admin, agent, alerts, archive, auth, branding, control, groups, portal, reports, schedules, smtp, supplies, tickets, users, vendor_portal
 
 STATIC = Path(__file__).parent / "static"
 # Contêiner: /app/agent; repositório: bilhetador/agent
@@ -59,15 +59,39 @@ async def _alert_loop() -> None:
         await asyncio.sleep(60)
 
 
+def _maintenance_job() -> None:
+    """Rodízio diário das cópias das impressões (apaga as mais antigas que o prazo)."""
+    from app.db import get_sessionmaker
+    from app.services import archive as archive_svc
+
+    settings = get_settings()
+    with get_sessionmaker()() as db:
+        due = archive_svc.purge_due(db, settings)
+        db.commit()
+        if due:
+            archive_svc.purge(db, settings)
+
+
+async def _maintenance_loop() -> None:
+    """Roda independente dos alertas: a limpeza não pode parar se os alertas estiverem desligados."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            await asyncio.to_thread(_maintenance_job)
+        except Exception:  # noqa: BLE001 - o agendador nunca deve morrer
+            log.exception("Falha no rodízio das cópias das impressões")
+        await asyncio.sleep(15 * 60)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     settings = get_settings()
-    task = None
+    tasks = [asyncio.create_task(_maintenance_loop())]
     if settings.alerts_enabled:
-        task = asyncio.create_task(_alert_loop())
+        tasks.append(asyncio.create_task(_alert_loop()))
     yield
-    if task:
+    for task in tasks:
         task.cancel()
 
 
@@ -101,7 +125,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (agent.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router, groups.router, portal.router, schedules.router, control.router, branding.router, smtp.router, tickets.router, vendor_portal.router):
+for r in (agent.router, archive.router, auth.router, reports.router, users.router, supplies.router, alerts.router, admin.router, access.router, groups.router, portal.router, schedules.router, control.router, branding.router, smtp.router, tickets.router, vendor_portal.router):
     app.include_router(r)
 
 

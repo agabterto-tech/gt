@@ -172,6 +172,8 @@ BILHETADOR_ADMIN_USERNAME=admin
 BILHETADOR_ADMIN_PASSWORD_HASH=$adminHash
 BILHETADOR_TIMEZONE=America/Sao_Paulo
 BILHETADOR_COOKIE_SECURE=true
+# Cópias das impressões (rodízio configurado no painel)
+BILHETADOR_ARCHIVE_DIR=$DataDir\archive
 
 # Active Directory: preencha e reinicie a tarefa "Bilhetador Server"
 #BILHETADOR_LDAP_URL=ldaps://dc01.empresa.local

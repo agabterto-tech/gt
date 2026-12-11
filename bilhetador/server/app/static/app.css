@@ -1510,3 +1510,7 @@ dialog.modal::backdrop { backdrop-filter: none; }
 }
 .viz-grid > .card, .viz-grid > .viz-stack > .card, .viz-grid > .card + .card { margin: 0; }
 :root[data-tema="escuro"] .kpi .delta.down { color: var(--verde-texto); }
+
+/* Cópias das impressões */
+.steps { margin: 0 0 var(--esp-3); padding-left: 1.2em; display: grid; gap: 6px; }
+.steps li { line-height: 1.45; }

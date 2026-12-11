@@ -57,6 +57,11 @@ eventos mesmo quando a execução é cortada entre eles.
 | `users` | `sAMAccountName`, nome, e-mail, setor, centro de custo, cota mensal |
 | `print_jobs` | Um registro por trabalho: páginas, cópias, total, cor, custo, data (UTC) |
 | `audit_log` | Trilha de auditoria |
+| `archive_settings` | Cópias das impressões: ligado, prazo em dias (padrão 30), limites e última limpeza |
+| `archived_copies` | Uma cópia por trabalho: caminho aleatório, formato, tamanhos e SHA-256 (o arquivo fica no disco, criptografado) |
+
+O rodízio apaga apenas `archived_copies` e os arquivos. `print_jobs` nunca é apagado, porque cotas,
+cobrança e os relatórios de 12 meses dependem desse histórico.
 
 Índices em `printed_at` e em `(usuário|impressora|setor, printed_at)`. Para 1.100 usuários o volume
 estimado é de 5 a 20 mil trabalhos por dia, confortável para PostgreSQL sem particionamento. As

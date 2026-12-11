@@ -196,7 +196,8 @@ async function jobDetail(id) {
       h("button", { class: "btn sm", onclick: () => go({ q: j.username }) }, "Impressões deste usuário"),
       h("button", { class: "btn sm", onclick: () => go({ printer_id: String(j.printer_id) }) }, "Desta impressora"),
       j.client_host ? h("button", { class: "btn sm", onclick: () => go({ client_host: j.client_host }) }, "Desta estação") : null,
-      can("gerir_reembolsos") && Number(j.cost) > 0 ? h("button", { class: "btn sm", onclick: () => { dlg.close(); refundModal(j); } }, "Reembolsar") : null),
+      can("gerir_reembolsos") && Number(j.cost) > 0 ? h("button", { class: "btn sm", onclick: () => { dlg.close(); refundModal(j); } }, "Reembolsar") : null,
+      j.archive ? h("button", { class: "btn sm", title: `${j.archive.format_label} · guardada até ${fmtDate(j.archive.expires_at)}`, onclick: () => archiveDownload(j.archive.id) }, "Baixar cópia") : null),
     h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn primary", onclick: () => dlg.close() }, "Fechar"))));
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -319,6 +320,7 @@ const VIEWS = {
   agendados: { title: "Relatórios agendados", eyebrow: "Análise", period: false, render: viewSchedules },
   controle: { title: "Controle de impressão", eyebrow: "Controle", period: false, render: viewControl },
   identidade: { title: "Identidade dos relatórios", eyebrow: "Segurança", period: false, render: viewBranding },
+  copias: { title: "Cópias das impressões", eyebrow: "Segurança", period: false, render: viewArchive },
 };
 const isPortal = () => state.me?.role === "usuario";
 window.addEventListener("hashchange", route);
@@ -369,7 +371,9 @@ const KPI_ICONS = [
   [/toner|estoque|insumo/i, "M12 2s-6 6.6-6 11a6 6 0 0 0 12 0c0-4.4-6-11-6-11z", "laranja"],
   [/impressora/i, "M18 3H6v4h12V3zm1 5H5a3 3 0 0 0-3 3v6h4v4h12v-4h4v-6a3 3 0 0 0-3-3zm-3 11H8v-5h8v5z", "verde"],
   [/trabalho|aberto/i, "M12 2 2 7l10 5 10-5-10-5zm-8.2 9L2 12l10 5 10-5-1.8-1L12 15l-8.2-4zm0 5L2 17l10 5 10-5-1.8-1L12 20l-8.2-4z", "verde"],
-  [/tempo/i, "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.5 5v5.3l4.5 2.7-.8 1.2-5.2-3.2V7h1.5z", "verde"],
+  [/disco|espaço/i, "M3 3h18v7H3V3zm0 11h18v7H3v-7zm3-8.5v2h2v-2H6zm0 11v2h2v-2H6z", "verde"],
+  [/cópias guardadas/i, "M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z", "verde"],
+  [/tempo|média por dia/i, "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.5 5v5.3l4.5 2.7-.8 1.2-5.2-3.2V7h1.5z", "verde"],
   [/reconhecid|resolvid/i, "M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z", "verde"],
 ];
 const DEFAULT_KPI_ICON = ["", "M6 2h9l5 5v15H6V2zm8 1.5V8h4.5L14 3.5zM8 12h8v1.6H8V12zm0 4h8v1.6H8V16z", "verde"];
@@ -2412,6 +2416,120 @@ async function viewBranding() {
 }
 async function applyBrand() {
   try { const b = await api("/api/v1/branding"); $(".brand span").textContent = b.org_name; } catch { /* portal ou offline */ }
+}
+
+/* ---------- cópias das impressões (rodízio por prazo) ---------- */
+const fmtBytes = (b) => {
+  if (b == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = Number(b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${fmtNum1.format(v)} ${u[i]}`;
+};
+function archiveDownload(id) {
+  confirmBox("Baixar cópia da impressão",
+    "O download fica registrado na auditoria com seu login, data e hora. Use só para a finalidade autorizada (auditoria, segurança ou pedido formal).",
+    "Baixar", async () => { download(`/api/v1/archive/${id}/download`); });
+}
+function archiveSettingsForm(s, reload) {
+  const u = s.usage;
+  const status = !s.enabled ? pill("neutral", "Desligado") : u.accepting ? pill("ok", "Ligado") : pill("alerta", "Pausado");
+  if (!isAdmin()) {
+    return card("Rodízio das cópias", status,
+      h("p", {}, s.enabled ? `As cópias ficam guardadas por ${s.retention_days} dias. Depois disso, as mais antigas são apagadas todos os dias para dar lugar às novas.` : "As cópias estão desligadas."),
+      h("p", { class: "muted small" }, "Só quem gere os acessos do painel pode alterar o prazo."));
+  }
+  const ack = h("input", { type: "checkbox", name: "lgpd_ack" });
+  const ackRow = h("label", { class: "check", hidden: s.enabled }, ack,
+    h("span", {}, "Os colaboradores foram informados de que as impressões são copiadas e guardadas por um prazo (LGPD).",
+      h("small", { class: "hint" }, "Exigido só ao ligar. Recomenda-se aviso na política interna e no termo de uso dos recursos de TI.")));
+  const enabled = h("input", { type: "checkbox", name: "enabled", checked: s.enabled, onchange: () => { ackRow.hidden = s.enabled || !enabled.checked; } });
+  const num = (name, value, min, max) => h("input", { type: "number", name, value, min, max, step: 1, required: true, inputmode: "numeric" });
+  const form = h("form", { class: "brand-form", onsubmit: async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api("/api/v1/archive/settings", { method: "PUT", body: { enabled: enabled.checked, lgpd_ack: ack.checked,
+        retention_days: Number(f.get("retention_days")), max_file_mb: Number(f.get("max_file_mb")), min_free_gb: Number(f.get("min_free_gb")) } });
+      toast("Configuração das cópias salva."); reload();
+    } catch (err) { toast(err.message, true); }
+  } },
+  h("label", { class: "check" }, enabled, h("span", {}, "Guardar cópias das impressões",
+    h("small", { class: "hint" }, "Só vale nos servidores de impressão com o agente instalado com -EnableArchive."))),
+  ackRow,
+  h("label", {}, "Prazo de guarda (dias)", num("retention_days", s.retention_days, 1, 3650),
+    h("small", { class: "hint" }, "Padrão 30. Passado o prazo, a rotina diária apaga as cópias mais antigas e o espaço é reaproveitado.")),
+  h("label", {}, "Tamanho máximo por arquivo (MB)", num("max_file_mb", s.max_file_mb, 1, 500),
+    h("small", { class: "hint" }, "Trabalhos maiores são registrados no extrato normalmente, só sem a cópia.")),
+  h("label", {}, "Espaço livre mínimo no disco (GB)", num("min_free_gb", s.min_free_gb, 0, 100000),
+    h("small", { class: "hint" }, "Abaixo disso o servidor pausa as cópias novas para não encher o disco. Nada é apagado antes do prazo.")),
+  h("div", { class: "toolbar" }, h("button", { class: "btn primary sm" }, "Salvar"),
+    h("button", { type: "button", class: "btn sm", onclick: () => confirmBox("Executar o rodízio agora",
+      `Apaga agora as cópias guardadas há mais de ${s.retention_days} dias. O extrato e os relatórios não são afetados.`, "Executar",
+      async () => { const r = await api("/api/v1/archive/purge", { method: "POST" }); toast(`${int(r.deleted || 0)} cópia(s) apagada(s), ${fmtBytes(r.freed_bytes || 0)} liberados.`); reload(); }) }, "Executar rodízio agora")));
+  return card("Rodízio das cópias", status, form,
+    u.reason && s.enabled ? h("p", { class: "form-error" }, `Pausado: ${u.reason}.`) : null,
+    h("p", { class: "muted small" }, u.last_purge_at
+      ? `Última limpeza: ${fmtDateTime.format(new Date(u.last_purge_at))}, ${int(u.last_purge_files || 0)} arquivo(s), ${fmtBytes(u.last_purge_bytes || 0)}. Roda todo dia a partir das 02:00.`
+      : "A limpeza roda todo dia a partir das 02:00."));
+}
+function archiveUsageCards(s) {
+  const u = s.usage;
+  const diskUsed = u.disk_total_bytes ? u.disk_total_bytes - u.disk_free_bytes : null;
+  const diskPct = u.disk_total_bytes ? (100 * diskUsed) / u.disk_total_bytes : 0;
+  const low = u.disk_free_bytes != null && u.disk_free_bytes < u.min_free_bytes;
+  const tile = (label, value, sub, bar) => h("div", { class: "card kpi" },
+    h("div", { class: "kpi-top" }, h("div", { class: "label" }, label), kpiIcon(label)),
+    h("div", { class: "value num" }, value), sub ? h("div", { class: "muted small" }, sub) : null, bar || null);
+  return h("div", { class: "grid kpis" },
+    tile("Espaço usado pelas cópias", fmtBytes(u.stored_bytes), `${fmtBytes(u.original_bytes)} antes da compressão`),
+    tile("Cópias guardadas", int(u.count), u.oldest_at ? `Desde ${fmtDateTime.format(new Date(u.oldest_at))}` : "Nenhuma ainda"),
+    tile("Média por dia", fmtBytes(u.per_day_bytes), `Previsão para ${s.retention_days} dias: ${fmtBytes(u.projected_bytes)}`),
+    tile("Disco do servidor central", u.disk_free_bytes == null ? "—" : `${fmtBytes(u.disk_free_bytes)} livres`,
+      u.disk_total_bytes ? `de ${fmtBytes(u.disk_total_bytes)}${low ? " · abaixo do mínimo" : ""}` : null,
+      u.disk_total_bytes ? h("div", { class: `bar ${low ? "excedida" : diskPct >= 85 ? "alerta" : "ok"}` }, h("span", { style: `width:${Math.min(100, diskPct)}%` })) : null));
+}
+async function viewArchive() {
+  const s = await api("/api/v1/archive/settings");
+  const reload = () => render();
+  const top = [archiveUsageCards(s), h("div", { class: "grid two" }, archiveSettingsForm(s, reload),
+    card("Como funciona", null,
+      h("ul", { class: "steps" },
+        h("li", {}, "O agente de cada servidor de impressão liga \"Manter documentos impressos\" nas filas e envia o arquivo de cada impressão ao servidor central."),
+        h("li", {}, "Aqui a cópia é comprimida e criptografada, sem o nome do usuário no arquivo. O trabalho guardado sai da fila do Windows logo depois do envio."),
+        h("li", {}, `Todo dia, as cópias com mais de ${s.retention_days} dias são apagadas. O extrato, as cotas e os relatórios continuam com todo o histórico.`),
+        h("li", {}, "Ver e baixar cópias exige a permissão própria, e cada download fica na Auditoria.")),
+      h("p", { class: "muted small" }, "Para permitir num servidor de impressão, reinstale o agente com -EnableArchive. O arquivo baixado sai no formato do driver (PCL, PostScript, XPS, PDF ou EMF do Windows)."),
+      s.usage.formats.length ? table([
+        { t: "Formato", v: (f) => f.label }, { t: "Cópias", r: true, v: (f) => int(f.count) }, { t: "Espaço", r: true, v: (f) => fmtBytes(f.bytes) },
+      ], s.usage.formats) : null))];
+  if (!can("ver_copias")) return top;
+  const st = fs("copias");
+  const defs = [
+    { key: "q", label: "Buscar", placeholder: can("ver_documentos") ? "Usuário, impressora ou documento" : "Usuário ou impressora", wide: true },
+    { key: "start", label: "De", type: "date" },
+    { key: "end", label: "Até", type: "date" },
+  ];
+  const list = await withFilters(defs, st, async () => {
+    st.page ||= 1;
+    const data = await api(`/api/v1/archive?${new URLSearchParams(clean({ q: st.q, start: st.start, end: st.end, page: st.page, page_size: 50 }))}`);
+    const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+    return card("Cópias guardadas", null,
+      table([
+        { t: "Impressa em", v: (c) => fmtDateTime.format(new Date(c.printed_at)) },
+        { t: "Usuário", v: (c) => h("div", {}, h("strong", {}, c.display_name || c.username), h("div", { class: "muted small" }, c.username)) },
+        { t: "Documento", cls: "doc", v: (c) => h("div", {}, c.document || "—", h("div", { class: "muted small" }, c.printer)) },
+        { t: "Páginas", r: true, v: (c) => int(c.pages) },
+        { t: "Arquivo", v: (c) => h("div", {}, c.format_label, h("div", { class: "muted small" }, fmtBytes(c.size_bytes))) },
+        { t: "Apagada em", v: (c) => h("div", {}, fmtDate(c.expires_at), c.downloads ? h("div", { class: "muted small" }, `${int(c.downloads)} download(s)`) : null) },
+        { t: "", v: (c) => h("button", { class: "btn sm", onclick: () => archiveDownload(c.id) }, "Baixar") },
+      ], data.items, s.enabled ? "Nenhuma cópia com esses filtros." : "As cópias estão desligadas. Ligue acima para começar a guardar."),
+      h("div", { class: "pager" }, h("span", {}, `${int(data.total)} cópias · página ${data.page} de ${pages}`),
+        h("div", { class: "toolbar" },
+          h("button", { class: "btn sm", disabled: data.page <= 1, onclick: () => { st.page--; reload(); } }, "Anterior"),
+          h("button", { class: "btn sm", disabled: data.page >= pages, onclick: () => { st.page++; reload(); } }, "Próxima"))));
+  });
+  return [...top, ...list];
 }
 
 /* ---------- fichas detalhadas: impressora, item de estoque e alerta ---------- */

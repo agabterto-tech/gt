@@ -23,6 +23,7 @@ Role = Literal["admin", "gestor", "operador", "consulta", "personalizado"]
 PERMISSIONS: dict[str, str] = {
     "ver_relatorios": "Ver painel, extrato, relatórios e cotas",
     "ver_documentos": "Ver o nome dos documentos impressos",
+    "ver_copias": "Ver e baixar cópias das impressões (cada acesso fica na auditoria)",
     "gerir_usuarios": "Criar, editar e importar usuários e cotas",
     "gerir_saldo": "Lançar créditos e débitos de saldo",
     "lancar_impressoes": "Lançar impressões manuais (copiadoras, avulsas)",
