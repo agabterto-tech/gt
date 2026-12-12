@@ -9,3 +9,5 @@ cryptography==50.0.1
 openpyxl==3.1.5
 fpdf2==2.8.3
 httpx==0.29.0
+python-barcode==0.16.1
+segno==1.6.6

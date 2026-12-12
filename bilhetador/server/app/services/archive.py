@@ -33,9 +33,17 @@ GB = 1024**3
 MB = 1024**2
 PURGE_BATCH = 500
 PURGE_HOUR = 2  # a rotina diária roda a partir das 02:00 (horário local)
-EXTENSIONS = {"pdf": "pdf", "postscript": "ps", "pcl": "pcl", "xps": "xps", "emf": "spl", "outro": "prn"}
+EXTENSIONS = {"pdf": "pdf", "postscript": "ps", "pcl": "pcl", "xps": "xps", "emf": "spl", "zpl": "zpl", "epl": "epl",
+              "outro": "prn"}
 FORMAT_LABEL = {"pdf": "PDF", "postscript": "PostScript", "pcl": "PCL", "xps": "XPS", "emf": "EMF (spool do Windows)",
-                "outro": "Outro (RAW)"}
+                "zpl": "Etiqueta ZPL", "epl": "Etiqueta EPL", "outro": "Outro (RAW)"}
+LABEL_FORMATS = ("zpl", "epl")  # desenhadas pelo próprio app (services/labels.py), sem programa externo
+# Motivo mostrado na tela quando o formato não tem visualização
+NO_PREVIEW = {
+    "emf": "O driver envia o trabalho em EMF, formato interno do Windows que não tem conversor para PDF.",
+    "outro": "A impressora recebeu comandos numa linguagem que o Bilhetador não reconhece "
+             "(não é PDF, PostScript, PCL, XPS, ZPL nem EPL).",
+}
 
 
 class ArchiveError(Exception):
@@ -94,6 +102,12 @@ def detect_format(head: bytes) -> str:
         return "pcl"
     if head[:4] == b"\x00\x00\x01\x00":
         return "emf"  # cabeçalho do spool EMF do Windows (versão 0x00010000)
+    from app.services import labels
+
+    if labels.is_zpl(head):
+        return "zpl"  # impressora de etiqueta Zebra (e compatíveis): ^XA ... ^XZ
+    if labels.is_epl(head):
+        return "epl"
     return "outro"
 
 
@@ -357,9 +371,13 @@ def to_pdf(settings: Settings, fmt: str, data: bytes) -> bytes:
         if not data.startswith(b"%PDF"):
             raise ValueError("PDF inválido")
         return data
+    if fmt in LABEL_FORMATS:
+        from app.services import labels
+
+        return labels.to_pdf(fmt, data)
     tool = pdf_tool(settings, fmt)
     if tool is None:
-        raise LookupError(f"Sem conversor para {FORMAT_LABEL.get(fmt, fmt)}")
+        raise LookupError(NO_PREVIEW.get(fmt) or f"Sem conversor para {FORMAT_LABEL.get(fmt, fmt)} neste servidor.")
     import subprocess
     import tempfile
 
@@ -396,6 +414,8 @@ def convert_one(db: Session, settings: Settings, copy: ArchivedCopy) -> str:
     now = datetime.now(UTC)
     try:
         data = read(settings, copy)
+        if copy.file_format == "outro":  # cópia gravada antes de o formato ser reconhecido (ex.: etiquetas)
+            copy.file_format = detect_format(data[:4096])
         pdf = to_pdf(settings, copy.file_format, data)
         if len(pdf) > settings.pdf_max_mb * MB:
             raise ValueError(f"PDF acima de {settings.pdf_max_mb} MB")
@@ -425,6 +445,12 @@ def convert_pending(db: Session, settings: Settings, limit: int = PDF_BATCH) -> 
     # conversão interrompida (queda do app no meio): volta para a fila
     db.execute(update(ArchivedCopy).where(ArchivedCopy.pdf_status == "convertendo", ArchivedCopy.pdf_at < now - PDF_STALE)
                .values(pdf_status=None))
+    # cópias marcadas sem visualização por uma versão anterior (mensagem antiga): tenta de novo uma vez.
+    # Etiquetas ZPL/EPL gravadas como "Outro (RAW)" ganham a visualização sem precisar imprimir de novo.
+    db.execute(update(ArchivedCopy).where(ArchivedCopy.pdf_status == "indisponivel",
+                                          ArchivedCopy.pdf_error.like("Sem conversor para %"),
+                                          ArchivedCopy.file_format.in_(("outro", "emf")))
+               .values(pdf_status=None, pdf_error=None))
     db.commit()
     ids = db.scalars(select(ArchivedCopy.id).where(ArchivedCopy.pdf_status.is_(None))
                      .order_by(ArchivedCopy.id).limit(limit)).all()
