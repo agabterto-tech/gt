@@ -332,6 +332,63 @@ class PanelAccount(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    job_title: Mapped[str | None] = mapped_column(String(128))
+    notes: Mapped[str | None] = mapped_column(String(512))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # acesso temporário
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    totp_secret_enc: Mapped[str | None] = mapped_column(String(255))
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    recovery_codes: Mapped[str | None] = mapped_column(String(1024))  # JSON com os hashes ainda não usados
+
+
+class CustomRole(Base):
+    """Perfil criado no painel. As contas guardam uma cópia das permissões, atualizada junto com o perfil."""
+
+    __tablename__ = "panel_roles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    description: Mapped[str | None] = mapped_column(String(255))
+    permissions: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PanelSession(Base):
+    """Sessão aberta no painel ou no portal; revogar aqui derruba o acesso na próxima requisição."""
+
+    __tablename__ = "panel_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_id: Mapped[str] = mapped_column(String(64), unique=True)
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[str | None] = mapped_column(String(128))
+
+
+class AccessPolicy(Base):
+    """Política de segurança das contas (linha única, id=1)."""
+
+    __tablename__ = "access_policy"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    password_min_length: Mapped[int] = mapped_column(Integer, default=10)
+    password_mixed: Mapped[bool] = mapped_column(Boolean, default=False)
+    password_max_days: Mapped[int] = mapped_column(Integer, default=0)   # 0 = não vence
+    lockout_attempts: Mapped[int] = mapped_column(Integer, default=8)    # 0 = não bloqueia
+    lockout_minutes: Mapped[int] = mapped_column(Integer, default=15)
+    session_minutes: Mapped[int] = mapped_column(Integer, default=480)
+    idle_minutes: Mapped[int] = mapped_column(Integer, default=0)        # 0 = sem limite de inatividade
+    require_2fa: Mapped[str] = mapped_column(String(8), default="none")  # none | admins | all
 
 
 class UserGroup(Base):

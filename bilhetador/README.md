@@ -132,7 +132,15 @@ Usuários filtram também por restrição, origem, cota (inclui "perto da cota")
 
 ## Acessos, permissões e relatórios
 
-- **Acessos e permissões** (menu Segurança): cadastre quem entra no painel, com login do AD ou senha local, perfil pronto (Administrador, Gestor de setor, Operador de impressão, Consulta) ou permissões marcadas uma a uma, e escopo de setores. Um gestor com escopo só vê usuários, impressões e cotas dos setores dele. Permissões valem na hora: desativar a conta encerra a sessão.
+- **Administrar usuários** (menu Segurança, permissão *Gerir acessos*): cadastre quem entra no painel, com login do AD ou senha do painel, perfil e escopo de setores.
+  - **Contas:** dados, cargo, observações, prazo de validade, permissões, senha (com gerador e troca obrigatória no próximo login), desbloqueio, linha do tempo e ações em lote.
+  - **Perfis:** os prontos (Administrador, Gestor de setor, Operador de impressão, Consulta) e os criados por você, com tabela comparativa. Editar um perfil muda na hora todas as contas que o usam.
+  - **Sessões:** quem está conectado, de qual aparelho e IP, com opção de encerrar.
+  - **Política de segurança:** duas etapas (opcional, para administradores ou para todos), regras de senha, bloqueio por tentativas, duração e inatividade da sessão. O bloqueio vem ligado: 8 erros, 15 minutos. Senha errada do AD não conta, porque o domínio já tem o bloqueio dele.
+  - Ninguém concede permissão ou setor que não tem, nem altera uma conta com mais poder que a própria.
+- **Minha conta** (clique no avatar): troca da própria senha, duas etapas com aplicativo autenticador (Microsoft, Google etc.) e códigos de recuperação, e sessões abertas. A chave das duas etapas é criptografada com a `BILHETADOR_SECRET_KEY`: se ela mudar, use *Redefinir duas etapas* em cada conta. O administrador do `.env` não usa duas etapas; deixe-o só para contingência.
+- **Busca rápida:** `Ctrl+K` abre telas, ações, usuários e impressoras. **Aparência** (ícone de paleta): estilo Futurista ou Clássico, modo claro ou escuro e cor de destaque.
+- **Escopo:** Um gestor com escopo só vê usuários, impressões e cotas dos setores dele. Permissões valem na hora: desativar a conta encerra a sessão.
 - Sem conta cadastrada, quem está nos grupos do AD configurados continua entrando (Administrador ou Consulta). O administrador local do `.env` sempre tem acesso total.
 - **Detalhe da impressão**: clique em qualquer linha do extrato (ou do histórico do usuário) para ver todos os dados do trabalho e filtrar por usuário, impressora ou estação.
 - **Adicionar**: impressoras/copiadoras sem agente (*Impressoras > Nova impressora*) e impressões manuais (*Extrato > Lançar impressão*), ambas auditadas.

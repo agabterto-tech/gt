@@ -16,7 +16,7 @@ STATIC = Path(__file__).parent / "static"
 # Contêiner: /app/agent; repositório: bilhetador/agent
 AGENT_DIR = next((p for p in (Path(__file__).parents[1] / "agent", Path(__file__).parents[2] / "agent") if p.is_dir()),
                  Path(__file__).parents[1] / "agent")
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger(__name__)

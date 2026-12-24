@@ -82,13 +82,16 @@ async function api(path, opts = {}) {
   });
   if (res.status === 401 && !path.includes("/auth/")) { showLogin(); throw new Error("Sessão expirada"); }
   if (!res.ok) {
-    let msg = `Erro ${res.status}`;
+    let msg = `Erro ${res.status}`, code = null;
     try {
       const j = await res.json();
       if (typeof j.detail === "string") msg = j.detail;
       else if (Array.isArray(j.detail) && j.detail.length) msg = validationText(j.detail);
+      else if (j.detail?.message) ({ message: msg, code } = j.detail);
     } catch { /* sem corpo */ }
-    throw new Error(msg);
+    // a política mudou com a sessão aberta: leva à tela que resolve a pendência
+    if (code === "pendente" && !state.me?.pending) { state.me = await api("/api/v1/auth/me"); startApp(); }
+    throw Object.assign(new Error(msg), { code });
   }
   return res.status === 204 ? null : res.json();
 }
@@ -97,6 +100,13 @@ const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !=
 
 /* ---------- autenticação ---------- */
 function showLogin() { $("#shell").hidden = true; $("#login").hidden = false; $("#login-form input").focus(); }
+/* o código das duas etapas só aparece para quem ativou, depois que a senha confere */
+function showCodeField(on) {
+  const box = $("#login-code"), input = $("input", box);
+  box.hidden = !on; input.required = on; input.value = "";
+  if (on) input.focus();
+}
+["username", "password"].forEach((n) => $(`#login-form [name=${n}]`)?.addEventListener("input", () => showCodeField(false)));
 async function boot() {
   try { state.me = await api("/api/v1/auth/me"); startApp(); } catch { showLogin(); }
 }
@@ -105,10 +115,14 @@ $("#login-form")?.addEventListener("submit", async (e) => {
   const f = new FormData(e.target);
   $("#login-error").textContent = "";
   try {
-    state.me = await api("/api/v1/auth/login", { method: "POST", body: { username: f.get("username"), password: f.get("password") } });
+    state.me = await api("/api/v1/auth/login", { method: "POST", body: { username: f.get("username"), password: f.get("password"), code: f.get("code") || null } });
     e.target.reset();
+    showCodeField(false);
     startApp();
-  } catch (err) { $("#login-error").textContent = err.message; }
+  } catch (err) {
+    if (err.code === "2fa") { showCodeField(true); return; }
+    $("#login-error").textContent = err.message;
+  }
 });
 $("#logout")?.addEventListener("click", async () => { await api("/api/v1/auth/logout", { method: "POST" }); state.me = null; showLogin(); });
 
@@ -116,15 +130,17 @@ function startApp() {
   $("#login").hidden = true;
   $("#shell").hidden = false;
   $("#me-name").textContent = state.me.display_name;
-  $("#me-role").textContent = ROLES[state.me.role] || state.me.role;
+  $("#me-role").textContent = state.me.role_label || ROLES[state.me.role] || state.me.role;
   $("#me-avatar").textContent = state.me.display_name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
   // usuário comum da rede vê só o portal "Meu consumo"; a equipe vê o que as permissões liberam
   document.querySelectorAll("#nav > *").forEach((el) => {
-    el.hidden = isPortal() ? el.dataset.view !== "meu"
-      : el.dataset.view === "meu" || (!!el.dataset.perm && !el.dataset.perm.split(" ").some(can));
+    el.hidden = !!state.me.pending || (isPortal() ? el.dataset.view !== "meu"
+      : el.dataset.view === "meu" || (!!el.dataset.perm && !el.dataset.perm.split(" ").some(can)));
   });
+  $("#cmdk-open").hidden = !!state.me.pending;
   if (!state.start) setRange("month");
   route();
+  if (state.me.pending) return;
   if (!isPortal()) applyBrand();
   if (!isPortal()) { refreshBadge(); clearInterval(state.badgeTimer); state.badgeTimer = setInterval(refreshBadge, 120000); }
 }
@@ -315,7 +331,8 @@ const VIEWS = {
   setores: { title: "Setores e centros de custo", eyebrow: "Cadastros", period: false, render: viewDepartments },
   servidores: { title: "Servidores de impressão", eyebrow: "Coleta", period: false, render: viewServers },
   auditoria: { title: "Auditoria", eyebrow: "Segurança", period: false, render: viewAudit },
-  acessos: { title: "Acessos e permissões", eyebrow: "Segurança", period: false, render: viewAccess },
+  acessos: { title: "Administração de usuários", eyebrow: "Segurança", period: false, render: viewAccess },
+  conta: { title: "Minha conta", eyebrow: "Segurança", period: false, render: viewAccount },
   meu: { title: "Meu consumo", eyebrow: "Autoatendimento", period: false, render: viewMe },
   reembolsos: { title: "Pedidos de reembolso", eyebrow: "Controle", period: false, render: viewRefunds },
   grupos: { title: "Grupos de usuários", eyebrow: "Cadastros", period: false, render: viewGroups },
@@ -327,11 +344,12 @@ const VIEWS = {
 const isPortal = () => state.me?.role === "usuario";
 window.addEventListener("hashchange", route);
 function route() {
-  const home = isPortal() ? "meu" : can("ver_relatorios") ? "painel" : "insumos";
-  const [name, param] = (location.hash.slice(1) || home).split("/");
-  state.view = VIEWS[name] && (name === "meu") === isPortal() ? name : home;
+  const home = state.me?.pending ? "conta" : isPortal() ? "meu" : can("ver_relatorios") ? "painel" : "insumos";
+  const [name, param, extra] = (location.hash.slice(1) || home).split("/");
+  const allowed = VIEWS[name] && (name === "conta" || (!state.me?.pending && (name === "meu") === isPortal()));
+  state.view = allowed ? name : home;
   if (state.view !== name && location.hash) history.replaceState(null, "", `#${state.view}`);
-  state.param = param;
+  state.param = param; state.extra = extra;
   LK = null;
   clearInterval(state.timer);
   const active = VIEWS[state.view].nav || state.view;
@@ -538,7 +556,7 @@ function uptime(sec) {
 }
 const fmtNum1 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
 function lineChart(days) {
-  const W = 760, H = 240, P = { l: 44, r: 12, t: 14, b: 28 };
+  const W = 760, H = 240, P = { l: 44, r: 18, t: 14, b: 28 };
   const max = Math.max(1, ...days.map((d) => d.pages));
   const x = (i) => P.l + (i * (W - P.l - P.r)) / Math.max(1, days.length - 1);
   const y = (v) => H - P.b - (v / max) * (H - P.t - P.b);
@@ -562,10 +580,28 @@ function lineChart(days) {
   return svg;
 }
 /* comparação de hoje com a média dos dias com movimento nos últimos 30 dias (sem contar hoje) */
-function todayVsAverage(last30, today) {
+function dailyAverage(last30) {
   const past = last30.slice(0, -1).map((d) => d.pages).filter((v) => v > 0);
-  if (!past.length) return null;
-  const avg = past.reduce((a, b) => a + b, 0) / past.length;
+  return past.length ? past.reduce((a, b) => a + b, 0) / past.length : null;
+}
+/* mostrador do estilo futurista: hoje em relação à média (escala de 0 a 150%, com marca nos 100%) */
+function todayGauge(last30, today) {
+  const avg = dailyAverage(last30);
+  if (!avg) return null;
+  const pct = (100 * today) / avg, N = 61, SPAN = 270;
+  const svg = s("svg", { class: "gauge", viewBox: "0 0 200 200", role: "img", "aria-label": `Hoje: ${Math.round(pct)}% da média diária` });
+  for (let i = 0; i < N; i++) {
+    const at = (150 * i) / (N - 1), mark = at === 100;
+    svg.append(s("line", { class: `tick${at <= pct ? " on" : ""}${mark ? " mark" : ""}`, x1: 100, x2: 100, y1: mark ? 4 : 12, y2: 28,
+      transform: `rotate(${-SPAN / 2 + (SPAN * i) / (N - 1)} 100 100)` }));
+  }
+  svg.append(s("text", { class: "gauge-num", x: 100, y: 112, "text-anchor": "middle" }, `${int(Math.round(pct))}%`),
+    s("text", { class: "gauge-sub", x: 100, y: 134, "text-anchor": "middle" }, "da média diária"));
+  return svg;
+}
+function todayVsAverage(last30, today) {
+  const avg = dailyAverage(last30);
+  if (!avg) return null;
   const pct = ((today - avg) / avg) * 100;
   if (Math.abs(pct) < 3) return `No ritmo da média diária de ${int(Math.round(avg))} páginas.`;
   return `${fmtPct.format(Math.abs(pct))}% ${pct > 0 ? "acima" : "abaixo"} da média diária de ${int(Math.round(avg))} páginas.`;
@@ -576,6 +612,7 @@ function todayBand(d) {
   const alerts = st.errors + st.warnings;
   const now = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   return h("section", { class: "today", "aria-label": "Impressão hoje" },
+    todayGauge(d.last30, st.pages_today),
     h("div", { class: "today-main" },
       h("p", { class: "today-when" }, `Hoje, até ${now}`),
       h("p", { class: "today-num" }, h("strong", { class: "num" }, int(st.pages_today)), h("span", {}, st.pages_today === 1 ? "página" : "páginas")),
@@ -975,6 +1012,7 @@ async function viewUserDetail() {
 
   const actions = can("gerir_usuarios") ? h("div", { class: "toolbar" },
     h("button", { class: "btn primary sm", onclick: () => userModal(u, depts, reload) }, "Editar"),
+    can("gerir_acessos") ? h("a", { class: "btn sm", href: `#acessos/contas/${encodeURIComponent(u.username)}` }, "Acesso ao painel") : null,
     h("button", { class: "btn sm", onclick: () => openModal("Lançar crédito ou débito", [
       { name: "amount", label: "Valor (R$)", type: "number", step: 0.01, required: true, hint: "Positivo adiciona saldo, negativo debita" },
       { name: "comment", label: "Motivo", max: 255 }], {
@@ -1811,92 +1849,6 @@ async function viewAlerts() {
   ];
   };
   return withFilters(defs, fs("alertas"), build);
-}
-
-/* ---------- acessos e permissões ---------- */
-async function viewAccess() {
-  const [meta, accounts, depts] = await Promise.all([api("/api/v1/access/meta"), api("/api/v1/access/accounts"), api("/api/v1/departments")]);
-  const permLabel = Object.fromEntries(meta.permissions.map((p) => [p.key, p.label]));
-  const roleOf = Object.fromEntries(meta.roles.map((r) => [r.key, r]));
-  const deptName = Object.fromEntries(depts.map((d) => [d.id, d.name]));
-  const reload = () => render();
-
-  const editor = (a) => {
-    openModal(a ? `Editar acesso de ${a.username}` : "Novo acesso ao painel", [
-      { name: "username", label: "Login", value: a?.username, required: true, max: 128, disabled: !!a, placeholder: "nome.sobrenome", hint: "Mesmo login do AD quando a autenticação for AD" },
-      { name: "display_name", label: "Nome", value: a?.display_name, max: 255 },
-      { name: "email", label: "E-mail", type: "email", value: a?.email, max: 255 },
-      { name: "auth", label: "Autenticação", type: "select", value: a?.auth || "ad", options: [["ad", "Active Directory (senha da rede)"], ["local", "Local (senha do painel)"]] },
-      ...(a ? [] : [{ name: "password", label: "Senha (só para login local)", type: "password", max: 128, hint: "Mínimo de 10 caracteres" }]),
-      { name: "role", label: "Perfil", type: "select", value: a?.role || "consulta", options: meta.roles.map((r) => [r.key, r.label]), hint: "Escolha Personalizado para marcar as permissões uma a uma" },
-      ...meta.permissions.map((p) => ({ name: `p_${p.key}`, label: p.label, type: "checkbox", value: (a ? a.permissions : roleOf.consulta.permissions).includes(p.key) })),
-      ...depts.map((d) => ({ name: `d_${d.id}`, label: `Setor: ${d.name}`, type: "checkbox", value: a?.department_ids.includes(d.id) })),
-      { name: "active", label: "Acesso ativo", type: "checkbox", value: a ? a.active : true },
-    ], { intro: "Setores marcados limitam o que a pessoa vê (usuários, impressões e cotas). Nenhum setor marcado = todos.",
-      onSubmit: async (v) => {
-        const body = { display_name: v.display_name, email: v.email, auth: v.auth, role: v.role, active: v.active,
-          permissions: meta.permissions.map((p) => p.key).filter((k) => v[`p_${k}`]),
-          department_ids: depts.map((d) => d.id).filter((id) => v[`d_${id}`]) };
-        if (!a) {
-          if (!/^[A-Za-z0-9._@-]{2,128}$/.test(v.username || "")) throw new Error("Login: use só letras sem acento, números, ponto, hífen, _ e @, sem espaços (ex.: nome.sobrenome).");
-          if (v.auth === "local" && (v.password || "").length < 10) throw new Error("Senha: para login local, informe uma senha com pelo menos 10 caracteres.");
-          Object.assign(body, { username: v.username, password: v.auth === "local" ? v.password : null });
-        }
-        await api(a ? `/api/v1/access/accounts/${a.id}` : "/api/v1/access/accounts", { method: a ? "PATCH" : "POST", body });
-        toast("Acesso salvo."); reload();
-      } });
-    // Perfil pronto marca as permissões dele e trava as caixas; Personalizado libera
-    const dlg = [...document.querySelectorAll("dialog.modal")].pop();
-    const role = dlg.querySelector('select[name="role"]');
-    const sync = () => {
-      const preset = roleOf[role.value];
-      meta.permissions.forEach((p) => {
-        const box = dlg.querySelector(`input[name="p_${p.key}"]`);
-        if (role.value !== "personalizado") box.checked = preset.permissions.includes(p.key);
-        box.disabled = role.value !== "personalizado";
-      });
-    };
-    role.addEventListener("change", sync); sync();
-    const first = dlg.querySelector(`input[name="p_${meta.permissions[0].key}"]`)?.closest("label");
-    if (first) first.before(h("p", { class: "group-title" }, "Permissões"));
-    const firstDept = depts.length ? dlg.querySelector(`input[name="d_${depts[0].id}"]`)?.closest("label") : null;
-    if (firstDept) firstDept.before(h("p", { class: "group-title" }, "Escopo de setores"));
-  };
-  const setPassword = (a) => openModal(`Definir senha de ${a.username}`, [
-    { name: "password", label: "Nova senha", type: "password", required: true, max: 128, hint: "Mínimo de 10 caracteres. A conta passa a usar login local." },
-  ], { onSubmit: async (v) => { await api(`/api/v1/access/accounts/${a.id}/password`, { method: "POST", body: v }); toast("Senha definida."); reload(); } });
-
-  const defs = [
-    { key: "q", label: "Buscar", placeholder: "Login, nome ou e-mail", wide: true },
-    { key: "role", label: "Perfil", type: "select", options: opt("Todos", meta.roles.map((r) => [r.key, r.label])) },
-    { key: "perm", label: "Com a permissão", type: "select", options: opt("Qualquer", meta.permissions.map((p) => [p.key, p.label])) },
-    { key: "auth", label: "Autenticação", type: "select", options: [["", "Todas"], ["ad", "Active Directory"], ["local", "Local"]] },
-    { key: "active", label: "Situação", type: "select", options: [["", "Ativos e desativados"], ["1", "Somente ativos"], ["0", "Somente desativados"]] },
-  ];
-  return withFilters(defs, fs("acessos"), (st) => {
-    const rows = accounts.filter((a) => has(`${a.username} ${a.display_name} ${a.email}`, st.q) && (!st.role || a.role === st.role)
-      && (!st.perm || a.permissions.includes(st.perm)) && (!st.auth || a.auth === st.auth) && (!st.active || a.active === (st.active === "1")));
-    return [
-      h("div", { class: "card note" }, h("strong", {}, "Como funciona o acesso. "),
-        "Quem tem conta aqui entra com as permissões definidas nela. Quem não tem conta, mas está nos grupos do AD configurados no servidor, continua entrando como Administrador ou Consulta. O administrador local do arquivo .env sempre tem acesso total."),
-      card(`Acessos ao painel (${int(rows.length)})`, h("div", { class: "toolbar" },
-        h("button", { class: "btn primary sm", onclick: () => editor(null) }, "Novo acesso"),
-        exportMenu((f) => `/api/v1/access/accounts/export?fmt=${f}`, "Relatório de acessos")),
-      table([
-        { t: "Pessoa", v: (a) => h("div", {}, h("strong", {}, a.display_name || a.username), h("div", { class: "muted small" }, [a.username, a.email].filter(Boolean).join(" · "))) },
-        { t: "Perfil", v: (a) => h("div", {}, pill(a.role === "admin" ? "cor" : "neutral", roleOf[a.role]?.label || a.role), h("div", { class: "muted small" }, a.auth === "ad" ? "Login do AD" : "Login local")) },
-        { t: "Permissões", v: (a) => h("div", { class: "perm-list" }, a.permissions.length ? a.permissions.map((p) => h("span", { class: "chip", title: permLabel[p] }, permLabel[p])) : h("span", { class: "muted" }, "Nenhuma")) },
-        { t: "Setores", v: (a) => (a.department_ids.length ? a.department_ids.map((id) => deptName[id] || id).join(", ") : h("span", { class: "muted" }, "Todos")) },
-        { t: "Último login", v: (a) => (a.last_login_at ? fmtDateTime.format(new Date(a.last_login_at)) : "nunca") },
-        { t: "Situação", v: (a) => pill(a.active ? "online" : "neutral", a.active ? "Ativo" : "Desativado") },
-        { t: "", cls: "actions", v: (a) => h("div", { class: "toolbar" },
-          h("button", { class: "btn sm", onclick: () => editor(a) }, "Editar"),
-          h("button", { class: "btn sm", onclick: () => setPassword(a) }, "Senha"),
-          h("button", { class: "btn danger sm", onclick: () => confirmBox("Excluir acesso", `Excluir o acesso de ${a.username}? A pessoa perde o acesso na hora.`, "Excluir",
-            async () => { await api(`/api/v1/access/accounts/${a.id}`, { method: "DELETE" }); toast("Acesso excluído."); reload(); }, true) }, "Excluir")) },
-      ], rows, "Nenhum acesso cadastrado com esses filtros.")),
-    ];
-  });
 }
 
 async function viewDepartments() {
@@ -2785,19 +2737,21 @@ function setupTheme() {
   const box = $("#theme"); if (!box) return;
   const sync = () => {
     const pref = window.bilhetadorTema.get();
+    box.querySelectorAll("[data-estilo]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.estilo === pref.estilo)));
     box.querySelectorAll("[data-modo]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.modo === pref.modo)));
     box.querySelectorAll("[data-cor]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cor === pref.cor)));
     box.querySelectorAll("[data-menu]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.menu === pref.menu)));
   };
   box.addEventListener("click", (e) => {
-    const b = e.target.closest("button[data-modo],button[data-cor],button[data-menu]"); if (!b || !box.contains(b)) return;
-    window.bilhetadorTema.set(b.dataset.modo ? { modo: b.dataset.modo } : b.dataset.cor ? { cor: b.dataset.cor } : { menu: b.dataset.menu });
+    const b = e.target.closest("button[data-modo],button[data-cor],button[data-menu],button[data-estilo]"); if (!b || !box.contains(b)) return;
+    window.bilhetadorTema.set(b.dataset.estilo ? { estilo: b.dataset.estilo } : b.dataset.modo ? { modo: b.dataset.modo } : b.dataset.cor ? { cor: b.dataset.cor } : { menu: b.dataset.menu });
     sync();
     rerender(); // redesenha os gráficos com as cores novas
   });
   document.addEventListener("click", (e) => { if (box.open && !box.contains(e.target)) box.open = false; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && box.open) { box.open = false; box.querySelector("summary").focus(); } });
   window.addEventListener("bilhetador:tema", rerender);
+  setupTheme.sync = sync; // a busca rápida também troca o modo
   sync();
 }
 setupTheme();
