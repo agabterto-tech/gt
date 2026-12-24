@@ -197,6 +197,13 @@ def ad_sync(db: Session = Depends(get_db), admin: Principal = Depends(require("g
 AUDIT_LABELS = {
     "login": "Login no painel", "login_falhou": "Login recusado", "acesso_criado": "Acesso criado",
     "acesso_alterado": "Acesso alterado", "acesso_excluido": "Acesso excluído", "acesso_senha_definida": "Senha de acesso definida",
+    "acesso_em_lote": "Ação em lote em acessos", "acesso_bloqueado": "Acesso bloqueado por tentativas",
+    "acesso_desbloqueado": "Acesso desbloqueado", "acesso_2fa_redefinido": "Duas etapas redefinidas pelo administrador",
+    "perfil_criado": "Perfil de acesso criado", "perfil_alterado": "Perfil de acesso alterado",
+    "perfil_excluido": "Perfil de acesso excluído", "politica_alterada": "Política de segurança alterada",
+    "sessao_encerrada": "Sessão encerrada", "senha_propria_alterada": "Trocou a própria senha",
+    "2fa_ativado": "Ativou a verificação em duas etapas", "2fa_desativado": "Desativou a verificação em duas etapas",
+    "2fa_codigos_gerados": "Gerou novos códigos de recuperação", "logout": "Saiu do painel",
     "ad_sync": "Sincronização com o AD", "alerta_teste": "E-mail de teste de alerta", "alertas_verificados": "Verificação de alertas",
     "chave_rotacionada": "Chave de agente trocada", "servidor_criado": "Servidor cadastrado", "servidor_ativo": "Servidor ativado",
     "servidor_inativo": "Servidor desativado", "destinatario_criado": "Destinatário de alerta criado",

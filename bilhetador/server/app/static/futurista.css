@@ -1,0 +1,103 @@
+/* Estilo "Futurista" (padrão). Camada por cima do app.css, ligada por data-estilo no <html>; "Clássico" mantém o visual anterior.
+   Tudo parte de --verde*, então as cores de destaque e os modos claro e escuro continuam funcionando. */
+.gauge { display: none; }
+.tm-futurista { background: radial-gradient(circle at 70% 120%, #00995d, transparent 60%), linear-gradient(90deg, #0f2a24 0 24%, #071512 24%); }
+
+:root[data-estilo="futurista"] {
+  --raio: 22px; --raio-sm: 12px; --trilho: 76px;
+  --fonte-num: "Saira", "Unimed Sans", "Work Sans", system-ui, sans-serif;
+  --fundo: color-mix(in srgb, var(--verde) 3%, #eef2f1);
+  --linha: color-mix(in srgb, var(--verde-escuro) 11%, #fff);
+  --linha-forte: color-mix(in srgb, var(--verde-escuro) 19%, #fff);
+  --sombra: 0 1px 2px rgba(6, 40, 35, .05); --sombra-alta: 0 24px 60px -20px rgba(6, 40, 35, .35);
+}
+:root[data-estilo="futurista"][data-tema="escuro"] {
+  --fundo: color-mix(in srgb, var(--verde-noite) 38%, #050908);
+  --superficie: color-mix(in srgb, var(--verde-profundo) 34%, #0a100f);
+  --superficie-2: color-mix(in srgb, var(--verde-profundo) 50%, #0d1413);
+  --neutro-fundo: color-mix(in srgb, var(--verde-profundo) 62%, #121b19);
+  --linha: color-mix(in srgb, var(--verde) 17%, #101817); --linha-forte: color-mix(in srgb, var(--verde) 28%, #141e1c);
+  --borda-campo: #67857d;
+  --tinta: #f0faf6; --texto: #c9dcd6; --muted: #94aea6;
+  --verde-texto: color-mix(in srgb, var(--neon) 72%, #fff);
+  --verde-suave: color-mix(in srgb, var(--verde) 22%, #0b1211);
+  --sombra: none; --sombra-alta: 0 24px 60px -16px rgba(0, 0, 0, .7);
+}
+:root[data-estilo="futurista"] body { background: radial-gradient(900px 480px at 82% -12%, color-mix(in srgb, var(--verde) 20%, transparent), transparent 70%) no-repeat, var(--fundo); background-attachment: fixed; }
+:root[data-estilo="futurista"][data-tema="claro"] body { background: radial-gradient(900px 480px at 82% -12%, color-mix(in srgb, var(--verde) 12%, transparent), transparent 70%) no-repeat, var(--fundo); background-attachment: fixed; }
+:root[data-estilo="futurista"] :is(.topbar h1, .kpi .value, .metric strong, .today-num strong, .today-cell strong, .stat strong, .donut-center, .job-total strong) { font-family: var(--fonte-num); font-weight: 600; letter-spacing: -.01em; }
+:root[data-estilo="futurista"] .card-head h2 { font-size: var(--fs-lg); }
+:root[data-estilo="futurista"] .card-head h2::before { display: none; }
+
+/* menu e barra superior flutuam sobre o fundo */
+@media (min-width: 901px) {
+  :root[data-estilo="futurista"] .shell { padding-left: calc(var(--trilho) + 14px); }
+  :root[data-estilo="futurista"] .shell.nav-pinned { padding-left: calc(var(--menu) + 14px); }
+  :root[data-estilo="futurista"] .sidebar { inset: 14px auto 14px 14px; height: auto; padding: 18px 14px; border: 1px solid var(--linha-forte); border-radius: 26px; }
+  :root[data-estilo="futurista"] .content { padding: 14px 24px 48px; }
+  :root[data-estilo="futurista"] .topbar { top: 14px; margin: 0 0 20px; padding: 12px 14px 12px 22px; border: 1px solid var(--linha-forte); border-radius: 26px; gap: 10px; }
+}
+:root[data-estilo="futurista"] .topbar { background: color-mix(in srgb, var(--superficie) 86%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+:root[data-estilo="futurista"] .topbar h1 { font-size: var(--fs-3xl); line-height: 1.2; }
+:root[data-estilo="futurista"] .topbar .eyebrow { margin: 0; text-transform: none; letter-spacing: 0; font-weight: 500; }
+:root[data-estilo="futurista"] .period input[type=date] { width: 138px; font-size: var(--fs-sm); }
+
+/* ícones do menu numa cor só; o item aberto é um bloco cheio */
+:root[data-estilo="futurista"][data-menu="claro"] .sidebar { box-shadow: none; }
+:root[data-estilo="futurista"][data-menu="claro"] .shell:not(.nav-pinned) .sidebar:is(:hover, :focus-within) { box-shadow: var(--sombra-alta); }
+:root[data-estilo="futurista"][data-menu="claro"] #nav [data-cat] { --cat: var(--muted); }
+:root[data-estilo="futurista"][data-menu="claro"] .sidebar nav a { border-radius: 14px; }
+:root[data-estilo="futurista"][data-menu="claro"] .nav-ico { background: none; }
+:root[data-estilo="futurista"][data-menu="claro"] .sidebar nav a:hover .nav-ico { background: none; color: var(--verde-texto); }
+:root[data-estilo="futurista"][data-menu="claro"] .sidebar nav a.active { background: var(--verde-acao); color: #fff; box-shadow: none; }
+:root[data-estilo="futurista"][data-menu="claro"] .sidebar nav a.active .nav-ico { background: none; color: #fff; box-shadow: none; }
+:root[data-estilo="futurista"] .sidebar nav a.active::before { display: none; }
+:root[data-estilo="futurista"][data-menu="claro"] .nav-label { text-transform: none; letter-spacing: 0; font-size: var(--fs-xs); font-weight: 600; }
+@media (min-width: 901px) { :root[data-estilo="futurista"][data-menu="claro"] .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-label { padding: 10px 0; }
+  :root[data-estilo="futurista"][data-menu="claro"] .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-label :is(.nav-label-text, .nav-chev) { display: none; }
+  :root[data-estilo="futurista"][data-menu="claro"] .shell:not(.nav-pinned) .sidebar:not(:hover):not(:focus-within) .nav-label::after { flex: 1; margin: 0 12px; } }
+:root[data-estilo="futurista"] .me { border-radius: 16px; }
+
+/* campos, botões e etiquetas arredondados */
+:root[data-estilo="futurista"] :is(.btn, .chips, .chips button, .theme-btn, .cmdk-btn) { border-radius: 999px; }
+:root[data-estilo="futurista"] :is(.pill, .live-tag) { border-radius: 999px; padding: 3px 10px 3px 8px; }
+:root[data-estilo="futurista"][data-tema="escuro"] .btn.primary { background: var(--neon); border-color: var(--neon); color: #03231a; box-shadow: none; }
+:root[data-estilo="futurista"][data-tema="escuro"] .btn.primary:hover { background: color-mix(in srgb, var(--neon) 80%, #fff); color: #03231a; }
+:root[data-estilo="futurista"][data-tema="escuro"] .chips button.active { background: var(--verde-suave); color: var(--verde-texto); }
+:root[data-estilo="futurista"][data-tema="escuro"] .switch input[role=switch]:checked { background: var(--neon); border-color: var(--neon); }
+:root[data-estilo="futurista"][data-tema="escuro"] .switch input[role=switch]:checked::after { background: #03231a; }
+:root[data-estilo="futurista"][data-tema="escuro"] .pill:is(.ok, .online, .sev-ok) { color: var(--verde-texto); }
+:root[data-estilo="futurista"][data-tema="escuro"] .sheet-sec h3 { color: var(--tinta); }
+
+/* faixa "Hoje": mostrador, número e situação */
+:root[data-estilo="futurista"] .today { grid-template-columns: auto minmax(0, 1.1fr) minmax(0, 1fr); align-items: center; gap: 8px 36px; padding: 26px 32px; border: 0; border-radius: 28px;
+  background: radial-gradient(520px 340px at 8% 50%, color-mix(in srgb, var(--verde) 55%, transparent), transparent 72%), var(--verde-profundo); }
+:root[data-estilo="futurista"][data-tema="escuro"] .today { border: 1px solid var(--linha-forte); }
+:root[data-estilo="futurista"] .gauge { display: block; width: 214px; height: 214px; grid-row: 1 / span 2; }
+.gauge .tick { stroke: rgba(255, 255, 255, .2); stroke-width: 3; stroke-linecap: round; }
+.gauge .tick.on { stroke: var(--verde-claro); }
+.gauge .tick.mark { stroke: #fff; }
+.gauge-num { font-family: var(--fonte-num, inherit); font-size: 42px; font-weight: 600; fill: #fff; }
+.gauge-sub { font-size: 12px; fill: rgba(255, 255, 255, .78); }
+:root[data-estilo="futurista"] .today-num strong { font-size: clamp(48px, 6vw, 84px); line-height: 1; }
+:root[data-estilo="futurista"] .today-foot { grid-column: 2 / -1; }
+@media (max-width: 1100px) { :root[data-estilo="futurista"] .today { grid-template-columns: auto minmax(0, 1fr); } :root[data-estilo="futurista"] .today-cells { grid-column: 1 / -1; } :root[data-estilo="futurista"] .gauge { width: 170px; height: 170px; grid-row: auto; } :root[data-estilo="futurista"] .today-foot { grid-column: 1 / -1; } }
+@media (max-width: 560px) { :root[data-estilo="futurista"] .today { grid-template-columns: 1fr; padding: 22px; } :root[data-estilo="futurista"] .gauge { justify-self: center; } }
+
+:root[data-estilo="futurista"] .kpi.hero { box-shadow: none; background: var(--verde-suave); border-color: var(--verde-borda); }
+:root[data-estilo="futurista"] .kpi::before { display: none; }
+:root[data-estilo="futurista"][data-tema="escuro"] .chart .trace { stroke: var(--neon); }
+:root[data-estilo="futurista"][data-tema="escuro"] .chart .bar-g rect:nth-of-type(1) { fill: var(--verde); }
+
+/* janelas e entrada */
+:root[data-estilo="futurista"] dialog.modal:not(.drawer) { border-radius: 24px; background: var(--superficie); border: 1px solid var(--linha-forte); }
+@media (min-width: 721px) { :root[data-estilo="futurista"] dialog.drawer { margin: 14px 14px 14px auto; height: calc(100dvh - 28px); max-height: calc(100dvh - 28px); border-radius: 26px; border: 1px solid var(--linha-forte); } }
+:root[data-estilo="futurista"] .login { background: radial-gradient(900px 700px at 78% 30%, var(--verde), var(--verde-profundo) 55%, var(--verde-noite)); }
+:root[data-estilo="futurista"] .login-art { background: none; }
+:root[data-estilo="futurista"] .login-art .art-ring { border: 2px dashed rgba(255, 255, 255, .22); background: none; }
+:root[data-estilo="futurista"] .login-art .r1 { width: 620px; height: 620px; right: 4%; top: 6%; }
+:root[data-estilo="futurista"] .login-art .r2 { width: 440px; height: 440px; right: calc(4% + 90px); top: calc(6% + 90px); border-color: var(--verde-claro); }
+:root[data-estilo="futurista"] .login-art .r3 { display: none; }
+:root[data-estilo="futurista"] .login-art p { font-family: var(--fonte-num); font-weight: 600; font-size: 40px; }
+:root[data-estilo="futurista"] .login-card { margin: 20px 0 20px 20px; border-radius: 30px; border: 1px solid var(--linha-forte); }
+@media (max-width: 900px) { :root[data-estilo="futurista"] .login-card { margin: 16px; } }

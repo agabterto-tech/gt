@@ -65,6 +65,13 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "pdf_status": "VARCHAR(12)", "pdf_rel_path": "VARCHAR(128)", "pdf_bytes": "BIGINT", "pdf_error": "VARCHAR(255)",
         "pdf_at": "TIMESTAMP WITH TIME ZONE", "view_count": "INTEGER DEFAULT 0 NOT NULL",
     },
+    "panel_accounts": {
+        "job_title": "VARCHAR(128)", "notes": "VARCHAR(512)", "expires_at": "TIMESTAMP WITH TIME ZONE",
+        "must_change_password": "BOOLEAN DEFAULT FALSE NOT NULL", "password_changed_at": "TIMESTAMP WITH TIME ZONE",
+        "failed_attempts": "INTEGER DEFAULT 0 NOT NULL", "locked_until": "TIMESTAMP WITH TIME ZONE",
+        "totp_enabled": "BOOLEAN DEFAULT FALSE NOT NULL", "totp_secret_enc": "VARCHAR(255)", "totp_last_step": "BIGINT",
+        "recovery_codes": "VARCHAR(1024)",
+    },
     "alert_state": {
         "notify_count": "INTEGER DEFAULT 0 NOT NULL", "acknowledged_by": "VARCHAR(128)",
         "acknowledged_at": "TIMESTAMP WITH TIME ZONE", "ack_comment": "VARCHAR(255)", "incident_id": "INTEGER",

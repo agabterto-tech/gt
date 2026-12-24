@@ -1,9 +1,9 @@
 """Contratos de entrada/saída da API."""
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 # ---------- agente ----------
@@ -68,6 +68,7 @@ class IngestResult(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=256)
+    code: str | None = Field(default=None, max_length=32)  # verificação em duas etapas
 
 
 class Me(BaseModel):
@@ -76,9 +77,12 @@ class Me(BaseModel):
     role: str
     permissions: list[str] = []
     departments: list[int] = []
+    role_label: str | None = None
+    pending: str | None = None  # senha | 2fa: precisa resolver antes de usar o painel
 
 
-AccessRole = Literal["admin", "gestor", "operador", "consulta", "personalizado"]
+# Perfil pronto, "personalizado" ou "r<id>" (perfil criado no painel); a existência é conferida na rota
+AccessRole = Annotated[str, Field(pattern=r"^(admin|gestor|operador|consulta|personalizado|r[1-9]\d{0,8})$")]
 
 
 class AccountIn(BaseModel):
@@ -86,11 +90,15 @@ class AccountIn(BaseModel):
     display_name: str | None = Field(default=None, max_length=255)
     email: str | None = Field(default=None, max_length=255)
     auth: Literal["ad", "local"] = "ad"
-    password: str | None = Field(default=None, min_length=10, max_length=128)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    must_change_password: bool = False
     role: AccessRole = "consulta"
     permissions: list[str] = []
     department_ids: list[int] = []
     active: bool = True
+    job_title: str | None = Field(default=None, max_length=128)
+    notes: str | None = Field(default=None, max_length=512)
+    expires_at: AwareDatetime | None = None
 
 
 class AccountUpdate(BaseModel):
@@ -101,6 +109,42 @@ class AccountUpdate(BaseModel):
     permissions: list[str] | None = None
     department_ids: list[int] | None = None
     active: bool | None = None
+    must_change_password: bool | None = None
+    job_title: str | None = Field(default=None, max_length=128)
+    notes: str | None = Field(default=None, max_length=512)
+    expires_at: AwareDatetime | None = None
+
+
+class AccountBulkIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    action: Literal["activate", "deactivate", "set_role", "close_sessions", "require_password"]
+    role: AccessRole | None = None
+
+
+class RoleIn(BaseModel):
+    name: str = Field(min_length=2, max_length=64)
+    description: str | None = Field(default=None, max_length=255)
+    permissions: list[str] = []
+
+
+class PolicyIn(BaseModel):
+    password_min_length: int = Field(ge=8, le=64)
+    password_mixed: bool
+    password_max_days: int = Field(ge=0, le=730)
+    lockout_attempts: int = Field(ge=0, le=50)
+    lockout_minutes: int = Field(ge=1, le=1440)
+    session_minutes: int = Field(ge=15, le=10080)
+    idle_minutes: int = Field(ge=0, le=1440)
+    require_2fa: Literal["none", "admins", "all"]
+
+
+class OwnPasswordIn(BaseModel):
+    current: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class CodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=32)
 
 
 class GroupIn(BaseModel):
@@ -151,7 +195,8 @@ class ScheduleUpdate(BaseModel):
 
 
 class PasswordIn(BaseModel):
-    password: str = Field(min_length=10, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+    must_change_password: bool = False
 
 
 class PrinterCreate(BaseModel):

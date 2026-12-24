@@ -141,9 +141,9 @@ def test_access_is_restricted(admin):
     enable(admin)
     send(admin, [job(1)])
     upload(admin, 1)
-    r = admin.post("/api/v1/access/accounts", json={"username": "gestor", "auth": "local", "password": PWD, "role": "gestor"})
+    r = admin.post("/api/v1/access/accounts", json={"username": "chefia", "auth": "local", "password": PWD, "role": "gestor"})
     assert r.status_code == 201
-    g, _ = login("gestor")
+    g, _ = login("chefia")
     assert g.get("/api/v1/archive").status_code == 403
     assert g.get("/api/v1/archive/1/download").status_code == 403
     assert g.put("/api/v1/archive/settings", json={"enabled": False, "retention_days": 30, "max_file_mb": 50,
@@ -245,8 +245,8 @@ def test_viewer_needs_permission(admin, db, fake_gs):
     send(admin, [job(1)])
     upload(admin, 1, data=PS)
     archive.convert_pending(db, get_settings())
-    admin.post("/api/v1/access/accounts", json={"username": "gestor", "auth": "local", "password": PWD, "role": "gestor"})
-    g, _ = login("gestor")
+    admin.post("/api/v1/access/accounts", json={"username": "chefia", "auth": "local", "password": PWD, "role": "gestor"})
+    g, _ = login("chefia")
     assert g.get("/api/v1/archive/1/view").status_code == 403
 
 
